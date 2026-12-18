@@ -31,8 +31,8 @@ export default async function handler(req, res) {
   const sbH = { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` };
 
   try {
-    // Do not delete the auth user unless billing state was checked and any subscription was canceled.
-    const sr = await fetch(`${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${encodeURIComponent(user.id)}&select=stripe_subscription_id`, {
+    // 1) Read billing state (fail closed: never delete an account whose billing we could not check).
+    const sr = await fetch(`${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${encodeURIComponent(user.id)}&select=stripe_subscription_id,stripe_customer_id`, {
       headers: sbH,
       signal: AbortSignal.timeout(8000),
     });
@@ -45,24 +45,11 @@ export default async function handler(req, res) {
       console.error('delete-account subscription lookup returned an invalid response');
       return res.status(502).json({ error: 'Could not verify your subscription. Account deletion aborted.' });
     }
+    const customerId = subscriptions[0]?.stripe_customer_id;
+    const knownSubId = subscriptions[0]?.stripe_subscription_id;
 
-    const subId = subscriptions[0]?.stripe_subscription_id;
-    if (subId) {
-      if (!STRIPE_SECRET_KEY) {
-        return res.status(500).json({ error: 'Subscription cancellation is not configured. Account deletion aborted.' });
-      }
-      const c = await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subId)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!c.ok && c.status !== 404) {
-        console.error('delete-account Stripe cancellation failed:', c.status, (await c.text()).slice(0, 300));
-        return res.status(502).json({ error: 'Could not cancel subscription. Account deletion aborted.' });
-      }
-    }
-
-    // Shared lists survive: hand every household-shared list this user owns to another member BEFORE deletion.
+    // 2) Hand shared lists to another member FIRST. It is idempotent, so a later failure can simply be retried,
+    //    and the user never ends up with a canceled subscription but a live account.
     const hand = await fetch(`${SUPABASE_URL}/rest/v1/rpc/bp_prepare_account_deletion_v2`, {
       method: 'POST',
       headers: { ...sbH, 'Content-Type': 'application/json' },
@@ -72,6 +59,37 @@ export default async function handler(req, res) {
     if (!hand.ok) {
       console.error('bp_prepare_account_deletion_v2 failed:', hand.status, (await hand.text()).slice(0, 300));
       return res.status(502).json({ error: 'Could not prepare your shared lists. Account deletion aborted.' });
+    }
+
+    // 3) Stop ALL billing. Cancel every non-canceled subscription Stripe has for this customer (duplicates included),
+    //    then delete the customer so their email and billing details do not outlive the account.
+    if (customerId || knownSubId) {
+      if (!STRIPE_SECRET_KEY) {
+        return res.status(500).json({ error: 'Subscription cancellation is not configured. Account deletion aborted.' });
+      }
+      const sH = { Authorization: `Bearer ${STRIPE_SECRET_KEY}` };
+      const subIds = new Set(knownSubId ? [knownSubId] : []);
+      if (customerId) {
+        const l = await fetch(`https://api.stripe.com/v1/subscriptions?customer=${encodeURIComponent(customerId)}&status=all&limit=100`, { headers: sH, signal: AbortSignal.timeout(8000) });
+        if (!l.ok && l.status !== 404) {
+          console.error('delete-account Stripe list failed:', l.status, (await l.text()).slice(0, 300));
+          return res.status(502).json({ error: 'Could not check your subscriptions. Account deletion aborted.' });
+        }
+        if (l.ok) for (const sub of (await l.json()).data || []) if (sub.status !== 'canceled' && sub.status !== 'incomplete_expired') subIds.add(sub.id);
+      }
+      for (const id of subIds) {
+        const c = await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE', headers: sH, signal: AbortSignal.timeout(8000) });
+        if (!c.ok && c.status !== 404) {
+          console.error('delete-account Stripe cancellation failed:', c.status, (await c.text()).slice(0, 300));
+          return res.status(502).json({ error: 'Could not cancel subscription. Account deletion aborted.' });
+        }
+      }
+      if (customerId) {
+        const dc = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}`, { method: 'DELETE', headers: sH, signal: AbortSignal.timeout(8000) });
+        if (!dc.ok && dc.status !== 404) {   // billing is already stopped; log it and continue rather than strand the account
+          console.error('delete-account Stripe customer delete failed:', dc.status, (await dc.text()).slice(0, 300));
+        }
+      }
     }
 
     // Delete Supabase Auth user (cascades user_data/subscriptions if foreign keys are configured)
@@ -91,4 +109,3 @@ export default async function handler(req, res) {
     return res.status(502).json({ error: 'Could not safely complete account deletion. Please try again.' });
   }
 }
- 
