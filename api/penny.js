@@ -4,6 +4,7 @@ const LIMITS = {
   chat:      { max: 10, windowMs: 86400000 },
   scan:      { max: 5,  windowMs: 86400000 },
   anon_chat: { max: 8,  windowMs: 86400000 },
+  pro_chat:  { max: 400, windowMs: 86400000 },   // abuse ceiling for Pro (each message can cost an LLM call plus a search)
 };
 
 const SUPABASE_URL = 'https://viemououczppxevejtvs.supabase.co';
@@ -89,7 +90,7 @@ function getLatestUserText(messages) {
 const LOCATION_RX = /\b(near me|nearest|closest|near here|nearby|close to me|around me|where (?:is|are)|address of|directions to|store locations?|cerca de mí|cerca de mi|más cercano|más cercana|dónde (?:está|están)|donde (?:esta|estan)|dirección de|direccion de|ubicación de|localización de|perto de mim|mais próximo|mais próxima|onde (?:fica|está|estão|esta|estao)|endereço de|endereco de|localização de|localizacao de)(?=$|[^A-Za-z0-9_])/i;
 const INVENTORY_TRIGGER_RX = /\b(in stock|availability|available|carry|carries|sell|sells|disponible|disponibilidad|en existencia|hay stock|em estoque|disponível|vende|vendem)(?=$|[^A-Za-z0-9_])/i;
 function hasExplicitPlace(text) {
-  return /\b(?:in|en|em|near|around|cerca de|perto de)\s+(?!me\b|my\b|mi\b|mí(?=$|[^A-Za-z0-9_])|mim\b|here\b|aqui\b|the\b|la\b|el\b|o\b|a\b|stock\b|availability\b)[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*)*(?:,\s*[A-Z]{2})?\b/iu.test(text || '');
+  return /\b(?:in|en|em|near|around|cerca de|perto de)\s+(?!me\b|my\b|mi\b|mí(?=$|[^A-Za-z0-9_])|mim\b|here\b|aqui\b|the\b|la\b|el\b|o\b|a\b|stock\b|availability\b|bulk\b|stores?\b|season\b|general\b|total\b|advance\b|particular\b|packs?\b|cans?\b|bags?\b)[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*)*(?:,\s*[A-Z]{2})?\b/iu.test(text || '');
 }
 
 // The client-built app prompt contains "Zip: 34771" when the user saved a ZIP code.
@@ -164,11 +165,12 @@ async function getUserFromToken(token) {
       headers: { Authorization: `Bearer ${token}`, apikey: SERVICE_ROLE_KEY },
       signal: AbortSignal.timeout(5000),
     });
-    if (!r.ok) return null;
+    if (r.status >= 500) throw new Error('auth_unavailable');       // outage: do NOT silently treat a signed-in user as anonymous
+    if (!r.ok) return null;                                         // 401/403: a bad or expired token
     const data = await r.json();
     return data?.id ? data : null;
   } catch (e) {
-    return null;
+    throw new Error('auth_unavailable');
   }
 }
 
@@ -179,12 +181,12 @@ async function getPlan(userId) {
       `${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${userId}&select=plan,status`,
       { headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` }, signal: AbortSignal.timeout(5000) }
     );
-    if (!r.ok) return 'free';
+    if (!r.ok) throw new Error('plan_lookup_failed');               // never downgrade a paying user because of a transient DB error
     const rows = await r.json();
     const row = rows?.[0];
-    return (row?.plan === 'pro' && (row?.status === 'active' || row?.status === 'trialing')) ? 'pro' : 'free';
+    return (row?.plan === 'pro' && ['active', 'trialing', 'past_due'].includes(row?.status)) ? 'pro' : 'free';   // past_due = Stripe is still retrying the card
   } catch (e) {
-    return 'free';
+    throw new Error('plan_lookup_failed');
   }
 }
 
@@ -245,8 +247,8 @@ function sanitizeBody(body) {
     // Server-owned guardrails always come first; the client prompt is demoted to app context.
     messages: [{ role: 'system', content: buildServerSystem(clientSystem) }, ...rest],
     // gpt-oss models spend tokens on reasoning; allow a bit more headroom than before
-    max_tokens: Math.min(Number(body.max_tokens) || 600, 1200),
-    temperature: Math.min(Math.max(Number(body.temperature) || 0.7, 0), 1),
+    max_tokens: Math.min(Math.max(Math.floor(Number(body.max_tokens)) || 600, 16), 1200),
+    temperature: Number.isFinite(Number(body.temperature)) && body.temperature !== '' && body.temperature != null ? Math.min(Math.max(Number(body.temperature), 0), 1) : 0.7,
     images,
   };
 }
@@ -276,7 +278,7 @@ function evalArithmetic(src) {
   try {
     const v = expr();
     if (pos !== toks.length || !Number.isFinite(v) || Math.abs(v) > 1e12) return null;
-    return { value: parseFloat(v.toFixed(6)), pretty: toks.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')') };
+    return { value: parseFloat(v.toFixed(6)), pretty: src.replace(/\s+/g, ' ').trim() };
   } catch (e) { return null; }
 }
 
@@ -377,13 +379,24 @@ async function handleRequest(req, res) {
   }
 
   const token = (req.headers.authorization || '').replace(/^Bearer /, '') || null;
-  const user = token ? await getUserFromToken(token) : null;
-  const plan = user ? await getPlan(user.id) : 'free';
+  let user = null, plan = 'free';
+  try {
+    user = token ? await getUserFromToken(token) : null;
+    plan = user ? await getPlan(user.id) : 'free';
+  } catch (e) {
+    console.error('auth/plan lookup failed:', e.message);
+    return res.status(503).json({ error: 'Penny is warming up. Please try again in a moment.' });
+  }
 
   if (!user && hasImages) return res.status(401).json({ error: 'Log in to scan.' });
 
   let usage = null;
-  if (plan !== 'pro') {
+  if (plan === 'pro') {
+    try {
+      const pu = await bumpUsage(user.id, 'pro_chat');
+      if (!pu.allowed) return res.status(429).json({ error: "You've sent a very large number of messages today. Please try again tomorrow.", limitReached: true, kind: 'pro_chat', resetAt: pu.resetAt });
+    } catch (e) { console.error('pro usage check failed (allowing):', e.message); }   // fail open for paying users
+  } else {
     const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
     const key = user ? user.id : 'ip:' + crypto.createHash('sha256').update(ip + (process.env.IP_SALT || '')).digest('hex').slice(0, 32);
     const kind = !user ? 'anon_chat' : hasImages ? 'scan' : 'chat';
@@ -396,6 +409,8 @@ async function handleRequest(req, res) {
     if (!usage.allowed) {
       const friendly = kind === 'scan'
         ? "You've used all 5 of your free scans today. Upgrade to Pro for unlimited scanning."
+        : kind === 'anon_chat'
+        ? "You've reached today's limit for guests. Log in (it's free) to keep chatting with Penny."
         : "You've reached your free Penny messages limit. Upgrade to Pro for unlimited access.";
       return res.status(402).json({ error: friendly, limitReached: true, kind, resetAt: usage.resetAt });
     }
@@ -479,8 +494,12 @@ async function handleRequest(req, res) {
             modelErrors.push({ model, status: 200, message: 'empty completion' });
             continue; // try the next model instead of returning a blank bubble
           }
-          const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-          if (!cleaned) { console.error(`Only reasoning text from ${model}`); continue; }
+          const cleaned = text
+            .replace(/<think>[\s\S]*?<\/think>/gi, '')       // complete reasoning blocks
+            .replace(/^[\s\S]*?<\/think>/i, '')               // reasoning that started implicitly and only has a closing tag
+            .replace(/<think>[\s\S]*$/i, '')                  // reasoning cut off by max_tokens (no closing tag): never show it
+            .trim();
+          if (!cleaned) { console.error(`Only reasoning text from ${model}`); modelErrors.push({ model, status: 200, message: 'reasoning only' }); continue; }
           return cleaned;
         } else {
           const errJson = await response.json().catch(() => ({}));
