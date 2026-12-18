@@ -18,7 +18,7 @@
 <meta property="og:description" content="Compare grocery prices, manage shopping lists, and get AI shopping advice from Penny."/>
 <meta property="og:type" content="website"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<script src="https://unpkg.com/html5-qrcode" type="text/javascript" defer></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8" type="text/javascript" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://js.stripe.com/v3/"></script>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Barlow:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -3838,12 +3838,13 @@ function loadUserData(){
   groceryLists = loadU('glists', []);
   groceryItems = loadU('gitems', []);
   savedPresets = loadU('presets', []);
+  if(window.bp && bp.markApplied) bp.markApplied();
 }
 
 function logout(){
   showConfirm('Sign Out', 'Are you sure you want to sign out?', async () => {
     await _sbFlushSync();      // save chats/images to Supabase BEFORE the session ends
-    if(window.bp && bp.enabled){ try { await bp.flush(); } catch(e){} }   // drain pending list edits too
+    if(window.bp && bp.enabled){ try { await bp.flush(); } catch(e){} try { bp.wipeLocal(); } catch(e){} }   // drain pending list edits, then (only if nothing is unsent) clear this device's cached copy
     await _sb.auth.signOut();
     localStorage.removeItem('bp_session');
     location.reload();
@@ -3869,6 +3870,7 @@ async function showApp(isNewUser=false){
   createStarterGroceryList();
   groceryLists = loadU('glists', []);
   groceryItems = loadU('gitems', []);
+  if(window.bp && bp.markApplied) bp.markApplied();
   loadPennySessions();
   ['history','grocery','presets','help','profile','penny'].forEach(n=>{
     const el=document.getElementById('tab-'+n); if(el) el.style.display='none';
@@ -7682,6 +7684,7 @@ function bpEditing(){
 }
 function bpApplyProjection(){
   groceryLists = loadU('glists', []); groceryItems = loadU('gitems', []);
+  if(window.bp && bp.markApplied) bp.markApplied();
   if(activeListId == null || !groceryLists.some(l => String(l.id) === String(activeListId))) activeListId = groceryLists[0]?.id || null;
   renderListNav(); renderGroceryContent();
 }
@@ -7736,6 +7739,8 @@ async function bpBoot(session){
   bp.ui.mount();
   if(!_pennyGroupListenerAttached && bp.on){
     bp.on('households', () => { _pennyGroupCacheAt = 0; });
+    let _persistWarned = false;
+    bp.on('persist-error', () => { if(_persistWarned) return; _persistWarned = true; showToast('Your device is out of storage. Recent list edits may not survive closing the app until they sync. Free some space or stay online.', 'err'); });
     bp.on('deals', () => { _pennyDealCacheAt = 0; });
     _pennyGroupListenerAttached = true;
   }
@@ -7939,10 +7944,38 @@ function pennyExecuteActions(rawText){
   let compareLink = false; // true once LOADCOMPARE filled the Compare tab — for the "View in Compare" chip
   
 const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
-  const lastUser = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || '';
-  const askedToDestroy = /\b(delete|remove|clear|erase|get rid|take off)\b/i.test(lastUser);
+  const lastUserRaw = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || '';
+  const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : (Array.isArray(lastUserRaw) ? lastUserRaw.map(p => p && p.text || '').join(' ') : '');
+  const askedToDestroy = /\b(delete|remove|clear|erase|get rid|take off|borra|borrar|elimina|eliminar|quita|quitar|limpia|apaga|apagar|remove|tira|tirar|exclui|excluir|limpar)\b/i.test(lastUser);
+  // Anything that changes or removes existing data must be traceable to the USER's own message, not to text that
+  // arrived inside list items, deals, search results or a shared household member's data (prompt injection).
+  const _norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ');
+  const userNorm = _norm(lastUser);
+  const _mentioned = name => {
+    const k = _norm(name).trim(); if(!k) return false;
+    if(userNorm.includes(k)) return true;
+    const toks = k.split(/\s+/).filter(t => t.length >= 3);
+    return toks.length > 0 && toks.every(t => userNorm.includes(t.replace(/(es|s)$/, '')));
+  };
+  const _deictic = /\b(this|current|it|esta|esa|actual|atual|isso|essa)\b/.test(userNorm);
+  const _listOk = ref => {
+    const l = pennyResolveList(ref); if(!l) return false;
+    return _mentioned(l.name) || _mentioned(ref) || (_deictic && String(l.id) === String(activeListId));
+  };
   for (let i = commands.length - 1; i >= 0; i--) {
-    if (DESTRUCTIVE.has(commands[i].type) && !askedToDestroy) commands.splice(i, 1);
+    const c = commands[i], d = c.data || {};
+    if (DESTRUCTIVE.has(c.type) && !askedToDestroy) { commands.splice(i, 1); continue; }
+    let ok = true;
+    if (c.type === 'DELETELIST') ok = _listOk(d.name);
+    else if (c.type === 'CLEARCHECKED') ok = _listOk(d.list);
+    else if (c.type === 'RENAMELIST') ok = _listOk(d.from);
+    else if (c.type === 'REMOVEITEMS') { d.items = (d.items || []).filter(n => _mentioned(n)); ok = d.items.length > 0; }
+    else if (c.type === 'MOVEITEMS') {
+      if ((d.items || []).length) { d.items = d.items.filter(n => _mentioned(n)); ok = d.items.length > 0 && (_listOk(d.from) || _listOk(d.to) || _deictic); }
+      else ok = _listOk(d.from);
+    }
+    else if (c.type === 'EDITITEM') ok = _mentioned(d.item || d.from || '');
+    if (!ok) commands.splice(i, 1);
   }
   
   commands.forEach(cmd => {
