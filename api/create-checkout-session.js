@@ -68,7 +68,7 @@ export default async function handler(req, res) {
     let existing = null;
     try {
       const er = await fetch(
-        `${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${user.id}&select=plan,status,stripe_customer_id`,
+        `${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${user.id}&select=plan,status,stripe_customer_id,stripe_subscription_id`,
         { headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` }, signal: AbortSignal.timeout(6000) }
       );
       if (!er.ok) throw new Error('subscription lookup returned HTTP ' + er.status);
@@ -81,7 +81,8 @@ export default async function handler(req, res) {
       return res.status(503).json({ error: 'Billing is temporarily unavailable. Please try again in a moment.', retryable: true });
     }
 
-    if (existing?.plan === 'pro') {
+    // any live subscription blocks a second one: past_due / unpaid are still billing, 'incomplete' is a checkout in progress
+    if (existing?.plan === 'pro' || (existing?.stripe_subscription_id && ['active', 'trialing', 'past_due', 'unpaid'].includes(existing.status))) {
       // alreadyActive/plan/status let the client re-sync its UI to Pro and surface "Manage Billing"
       // instead of just showing an error toast.
       return res.status(409).json({
@@ -100,7 +101,7 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: `Stripe price for "${plan}" is not configured yet.` });
     }
 
-    const origin = req.headers.origin || `https://${req.headers.host}`;
+    const origin = process.env.SITE_URL || req.headers.origin || `https://${req.headers.host}`;   // set SITE_URL in Vercel so return_url can't be steered by a request header
 
     const params = {
       mode: 'subscription',
