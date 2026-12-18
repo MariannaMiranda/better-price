@@ -6,6 +6,8 @@ export const config = { api: { bodyParser: false } };
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://viemououczppxevejtvs.supabase.co';
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || '';
+const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || '';
+const PRO_STATUSES = new Set(['active', 'trialing', 'past_due']);   // past_due: Stripe is still retrying the card, keep access during the grace window
 
 function getRawBody(req) {
   return new Promise((resolve, reject) => {
@@ -67,6 +69,24 @@ async function userIdForCustomer(customerId) {
   return r.ok ? (await r.json())?.[0]?.user_id : null;
 }
 
+// Events can arrive out of order. Re-read the subscription from Stripe so we always store its CURRENT state.
+async function freshSubscription(sub) {
+  if (!STRIPE_SECRET_KEY || !sub?.id) return sub;
+  try {
+    const r = await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(sub.id)}`, {
+      headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` }, signal: AbortSignal.timeout(8000),
+    });
+    return r.ok ? await r.json() : sub;
+  } catch (e) { return sub; }
+}
+
+async function storedRow(userId) {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${encodeURIComponent(userId)}&select=stripe_subscription_id,status`,
+    { headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` }, signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`subscriptions lookup ${r.status}`);
+  return (await r.json())?.[0] || null;
+}
+
 const periodEnd = (sub) => sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end ?? null;
 
 export default async function handler(req, res) {
@@ -92,7 +112,8 @@ export default async function handler(req, res) {
       case 'checkout.session.completed': {
         const session = event.data.object;
         const userId = session.metadata?.user_id || session.client_reference_id;
-        if (userId) {
+        const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
+        if (userId && paid) {          // delayed payment methods stay 'unpaid' here; customer.subscription.* grants access when they settle
           await upsertSubscription({
             user_id: userId,
             plan: 'pro',
@@ -107,10 +128,13 @@ export default async function handler(req, res) {
 
       case 'customer.subscription.updated':
       case 'customer.subscription.created': {
-        const sub = event.data.object;
+        const sub = await freshSubscription(event.data.object);
         const userId = sub.metadata?.user_id || (await userIdForCustomer(sub.customer));
         if (userId) {
-          const active = sub.status === 'active' || sub.status === 'trialing';
+          const row = await storedRow(userId);
+          // a different (older / duplicate) subscription must never overwrite the one we are tracking, unless that one is already dead
+          if (row?.stripe_subscription_id && row.stripe_subscription_id !== sub.id && PRO_STATUSES.has(row.status) && !PRO_STATUSES.has(sub.status)) break;
+          const active = PRO_STATUSES.has(sub.status);
           const pe = periodEnd(sub);
           await upsertSubscription({
             user_id: userId,
@@ -130,6 +154,8 @@ export default async function handler(req, res) {
         const sub = event.data.object;
         const userId = sub.metadata?.user_id || (await userIdForCustomer(sub.customer));
         if (userId) {
+          const row = await storedRow(userId);
+          if (row?.stripe_subscription_id && row.stripe_subscription_id !== sub.id) break;   // an old subscription ending must not cancel the current one
           await upsertSubscription({
             user_id: userId,
             plan: 'free',
