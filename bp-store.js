@@ -41,6 +41,8 @@
     flushing: false, pulling: false, pullAgain: false, pullAgainFull: false, error: null, retryN: 0,
     timers: { flush: null, retry: null, pull: null },
     chan: null, lastFullPull: 0, listeners: {}, extras: {}, session: null,
+    known: { lists: new Set(), items: new Set() },   // ids the app has actually been shown / has saved (guards stale-array deletes)
+    deferredItems: null, restoreSoon: false,
   };
   bp._S = S;                                  // exposed for tests / debugging
 
@@ -89,7 +91,18 @@
     if (r.starter_key) o.starterKey = r.starter_key;
     return o;
   };
-  const priceOut = p => (p === '' || p == null || isNaN(parseFloat(p))) ? null : String(parseFloat(p));
+  // Accepts "3.99", "3,99", "$3.99", "1,299.50", "1.299,50". The LAST separator is the decimal point.
+  function parseNum(p) {
+    if (p == null || p === '') return NaN;
+    if (typeof p === 'number') return p;
+    let t = String(p).replace(/[^\d.,-]/g, '');
+    const lc = t.lastIndexOf(','), ld = t.lastIndexOf('.');
+    if (lc > -1 && ld > -1) t = lc > ld ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
+    else if (lc > -1) t = (t.match(/,/g).length === 1 && /,\d{1,2}$/.test(t)) ? t.replace(',', '.') : t.replace(/,/g, '');
+    return parseFloat(t);
+  }
+  const priceOut = p => { const n = parseNum(p); return Number.isFinite(n) ? String(n) : null; };
+  const localDate = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const normItem = i => ({
     name: String(i.name || '').trim(), qty: String(i.qty == null || i.qty === '' ? '1' : i.qty), price: priceOut(i.price),
     store: String(i.store || '').trim(), notes: String(i.notes || '').trim(), done: !!i.done,
@@ -143,7 +156,7 @@
   const entOf = t => t.split('_')[0];
 
   function dropListOps(listId) {               // a list that never reached the server takes its pending item ops with it
-    S.outbox = S.outbox.filter(o => !(entOf(o.type) === 'item' && o.list_id === listId && !o.inflight));
+    S.outbox = S.outbox.filter(o => !(entOf(o.type) === 'item' && o.list_id === listId && !o.inflight && !o.attempted));
   }
 
   function enqueue(op) {
@@ -153,7 +166,7 @@
       for (let i = S.outbox.length - 1; i >= 0; i--) {   // coalesce into the latest NOT-in-flight op for the same record
         const q = S.outbox[i];
         if (entOf(q.type) !== ent || q.id !== op.id) continue;
-        if (q.inflight) break;
+        if (q.inflight || q.attempted) break;      // may already be on the server under this op_id: never rewrite it
         const qk = kindOf(q.type);
         if (qk === 'create' && kind === 'patch') { Object.assign(q, op.patch); persist(); return; }
         if (qk === 'create' && kind === 'delete') {      // never reached the server: cancel out
@@ -191,6 +204,7 @@
     const seen = new Set();
     for (const l of arr) {
       if (!l || l.id == null) continue;
+      if (isUuid(l.id) && !S.loc.lists[l.id] && S.known.lists.has(l.id)) { S.restoreSoon = true; continue; }   // removed remotely; stale array must not resurrect it
       const legacy = isUuid(l.id) ? null : String(l.id);
       remapId(l, 'list');
       seen.add(l.id);
@@ -200,6 +214,7 @@
       if (!cur) {
         enqueue({ type: 'list_create', id: l.id, name, legacy_id: legacy });
         S.loc.lists[l.id] = { id: l.id, name, householdId: null, ownerId: S.uid, shared: false };
+        S.known.lists.add(l.id);
       } else if (cur.name !== name) {
         const base = (S.srv.lists[l.id] || {}).version || 0;
         enqueue({ type: 'list_patch', id: l.id, base_version: base, patch: { name } });
@@ -208,13 +223,15 @@
     }
     for (const id of Object.keys(S.loc.lists)) {
       if (seen.has(id)) continue;
+      if (!S.known.lists.has(id)) { S.restoreSoon = true; continue; }   // arrived remotely, the app has not seen it yet: not a delete
       if (S.loc.lists[id].ownerId !== S.uid) {   // a shared list owned by someone else: members can't delete it
         bp.host.toast("Only the list owner can delete a shared list.");
-        bp.refreshSoon(); continue;
+        S.restoreSoon = true; bp.refreshSoon(); continue;
       }
       enqueue({ type: 'list_delete', id });
-      delete S.loc.lists[id];
+      delete S.loc.lists[id]; S.known.lists.delete(id);
     }
+    if (S.deferredItems) { const d = S.deferredItems; S.deferredItems = null; diffItems(d); }   // items that were saved before their list existed
   }
 
   function diffItems(arr) {
@@ -224,12 +241,14 @@
       remapId(it, 'item');
       const lk = 'list:' + it.listId;
       if (!isUuid(it.listId)) it.listId = S.idmap[lk] || it.listId;
-      if (!isUuid(it.listId)) { console.warn('bp: item without a resolvable list id skipped', it); continue; }
+      if (!isUuid(it.listId)) { S.deferredItems = arr; console.warn('bp: item without a resolvable list id deferred', it); continue; }
       seen.add(it.id);
       const cur = S.loc.items[it.id], n = normItem(it);
+      if (!cur && S.known.items.has(it.id)) { S.restoreSoon = true; continue; }   // deleted remotely: do not resurrect from a stale array
       if (!cur) {
         enqueue({ type: 'item_create', id: it.id, list_id: it.listId, ...n, starter_key: it.starterKey || null });
         S.loc.items[it.id] = itemToApp({ id: it.id, list_id: it.listId, ...n, starter_key: it.starterKey });
+        S.known.items.add(it.id);
         continue;
       }
       const c = normItem(cur), patch = {};
@@ -242,8 +261,9 @@
     }
     for (const id of Object.keys(S.loc.items)) {
       if (seen.has(id)) continue;
+      if (!S.known.items.has(id)) { S.restoreSoon = true; continue; }   // added remotely while the app was mid-edit: keep it
       const li = S.loc.items[id];
-      delete S.loc.items[id];
+      delete S.loc.items[id]; S.known.items.delete(id);
       if (!S.loc.lists[li.listId]) continue;      // its list was deleted: the list_delete op covers it
       enqueue({ type: 'item_delete', id, list_id: li.listId });
     }
@@ -254,12 +274,17 @@
     if (!S.enabled || (k !== 'glists' && k !== 'gitems') || !Array.isArray(arr)) return false;
     try {
       if (k === 'glists') diffLists(arr); else diffItems(arr);
+      arr.forEach(x => { if (x && isUuid(x.id)) S.known[k === 'glists' ? 'lists' : 'items'].add(x.id); });
       localStorage.setItem(appKey(k), JSON.stringify(arr));
       const p = project(); lastProjectionJson = JSON.stringify([p.order.map(id => p.lists[id]), p.itemOrder.map(id => p.items[id])]);   // our own edit: don't echo it back as a change
       scheduleFlush();
+      if (S.restoreSoon) { S.restoreSoon = false; setTimeout(() => materialize(true), 0); }   // the app array was stale: re-send the true projection
       return true;
     } catch (e) { console.error('bp.interceptSave failed', e); return false; }
   };
+  // The host calls this right after it reloads its arrays from the projection.
+  bp.markApplied = function () { S.known.lists = new Set(Object.keys(S.loc.lists)); S.known.items = new Set(Object.keys(S.loc.items)); };
+  bp._parseNum = parseNum;
   bp.isRelationalKey = k => S.enabled && (k === 'glists' || k === 'gitems');
 
   /* ------------------------------ server round-trips ------------------------------ */
@@ -277,7 +302,7 @@
     if (r.error) throw r.error;
     return r.data;
   }
-  const strip = o => { const c = { ...o }; delete c.inflight; return c; };
+  const strip = o => { const c = { ...o }; delete c.inflight; delete c.attempted; return c; };
   const errorText = e => typeof e === 'string' ? e : (e && (e.message || e.details || e.hint)) || '';
 
   function applyRow(table, row) {                 // table: 'lists' | 'items'
@@ -300,16 +325,19 @@
     let sawDuplicate = false;
     const rejectedOps = [];
     try {
+      let size = BATCH;
       while (S.outbox.length) {
         if (generation !== S.generation) return;
-        const batch = S.outbox.slice(0, BATCH); batch.forEach(o => { o.inflight = true; });
+        const batch = S.outbox.slice(0, size); batch.forEach(o => { o.inflight = true; o.attempted = true; });
+        persist();                                   // `attempted` must survive a crash: the server may have applied this batch
         pushStatus();
         let res;
         try { res = await call(() => sb.rpc('apply_ops', { ops: batch.map(strip) }), sb); }
         catch (e) {
           if (generation !== S.generation) return;
           batch.forEach(o => { delete o.inflight; });
-          if (e && e.code === '22023') {              // malformed batch: retrying can never succeed, drop it rather than loop
+          if (e && e.code === '22023' && batch.length > 1) { size = 1; continue; }   // find the bad op: resend one at a time so good ops survive
+          if (e && e.code === '22023') {              // a single malformed op: retrying can never succeed, drop only it
             const message = errorText(e) || 'Malformed operation batch';
             const detail = { type: 'batch', op_ids: batch.map(o => o.op_id), message };
             console.error('bp: dropping malformed batch', detail);
@@ -328,7 +356,13 @@
           if (!r) continue;                           // no verdict: keep it and retry
           done.add(op.op_id);
           if (r.status === 'duplicate') sawDuplicate = true;
-          if (r.row && r.row.id) applyRow(entOf(op.type) === 'list' ? 'lists' : 'items', r.row);
+          if (r.row && r.row.id && (entOf(op.type) === 'list' || entOf(op.type) === 'item')) {
+            applyRow(entOf(op.type) === 'list' ? 'lists' : 'items', r.row);
+            if (!r.conflicts && !['duplicate', 'rejected', 'deleted'].includes(r.status) && r.row.version != null) {
+              // our own write moved the version: later queued patches for this record are based on it, not on the old one
+              for (const q of S.outbox) if (q !== op && q.id === op.id && q.type.endsWith('_patch') && (q.base_version || 0) < r.row.version) q.base_version = r.row.version;
+            }
+          }
           if (r.conflicts) conflicts.push({ op, c: r.conflicts });
           if (r.status === 'rejected' || r.status === 'deleted') rejected.push({ op, r });
         }
@@ -366,7 +400,7 @@
     } finally {
       if (generation === S.generation) { S.flushing = false; pushStatus(); }
     }
-    if (sawDuplicate || S.pullAgain) bp.refreshSoon(true);
+    if (sawDuplicate || S.pullAgain) bp.refreshSoon(sawDuplicate || S.pullAgainFull);
     return { rejected: rejectedOps };
   }
   bp.flush = flush;
@@ -422,6 +456,7 @@
     if (S.uid && S.uid !== session.user.id) bp.stop();
     S.sb = sb; S.session = session; S.uid = session.user.id; S.email = session.user.email || '';
     const generation = S.generation;
+    let justPulled = false;
     restore();
     if (!S.migrated) {
       if (global.navigator && navigator.onLine === false) return false;       // legacy blob mode until we are online once
@@ -441,7 +476,7 @@
       }
     }
     if (!S.hydrated) {                                                          // never wipe local lists on a failed first load
-      try { S.enabled = true; await withTimeout(pull({ full: true }), 10000); }
+      try { S.enabled = true; await withTimeout(pull({ full: true }), 10000); if (!S.hydrated) throw new Error('first load incomplete'); justPulled = true; }
       catch (e) {
         if (generation !== S.generation) return false;
         S.enabled = false; console.error('bp: first load failed, staying on legacy storage', e); setTimeout(() => bp.retryStart && bp.retryStart(), 15000); return false;
@@ -449,9 +484,9 @@
       if (generation !== S.generation) return false;
     }
     S.enabled = true; bp.enabled = true;
-    materialize(true);
+    materialize(true); bp.markApplied();
     wire(); subscribe();
-    pull({ full: true }).catch(e => console.error('bp refresh failed', e));
+    if (!justPulled) pull({ full: true }).catch(e => console.error('bp refresh failed', e));
     flush();
     pushStatus();
     return true;
@@ -499,6 +534,12 @@
     S.retryN = 0; S.error = null;
     S.srv = { lists: {}, items: {} }; S.cursor = { lists: 0, items: 0 }; S.outbox = []; S.idmap = {}; S.extras = {}; S.hydrated = false; S.migrated = false;
     S.loc = { lists: {}, items: {} }; lastProjectionJson = '';
+    S.known = { lists: new Set(), items: new Set() }; S.deferredItems = null; S.restoreSoon = false;
+  };
+  // Remove this device's cached copy of the signed-in user's data (call BEFORE sign-out). Refuses while edits are still unsent.
+  bp.wipeLocal = function () {
+    if (!S.uid || S.outbox.length) return false;
+    try { [stateKey(), appKey('glists'), appKey('gitems'), PB_KEY()].forEach(k => localStorage.removeItem(k)); return true; } catch (e) { return false; }
   };
 
   /* ------------------------------ households ------------------------------ */
@@ -561,8 +602,8 @@
       q = householdId ? q.eq('household_id', householdId) : q.is('household_id', null);
       return call(() => q);
     },
-    pin: (id, pinned) => call(() => S.sb.from('favorite_items').update({ pinned }).eq('id', id)),
-    hide: id => call(() => S.sb.from('favorite_items').update({ hidden: true, pinned: false }).eq('id', id)),
+    pin: (id, pinned) => mustTouch(call(() => S.sb.from('favorite_items').update({ pinned }).eq('id', id).select('id'))),
+    hide: id => mustTouch(call(() => S.sb.from('favorite_items').update({ hidden: true, pinned: false }).eq('id', id).select('id'))),
     async add(name, householdId) {
       const clean = String(name || '').trim().slice(0, 120);
       if (!clean) throw new Error('Enter a staple name.');
@@ -578,11 +619,16 @@
         user_id: S.uid, default_qty: 1, add_count: 1, hidden: false, pinned: true,
         last_added_at: new Date().toISOString(),
       };
-      if (existing) {
-        await call(() => S.sb.from('favorite_items').update(values).eq('id', existing.id));
-        return existing.id;
+      const revive = async id => {                    // keep the existing add_count / default_qty: only unhide, pin and touch the date
+        await call(() => S.sb.from('favorite_items').update({ hidden: false, pinned: true, last_added_at: values.last_added_at }).eq('id', id));
+        return id;
+      };
+      if (existing) return revive(existing.id);
+      try { await call(() => S.sb.from('favorite_items').insert(values)); }   // return=minimal: no SELECT-policy check on the new row
+      catch (e) {
+        if (e && e.code === '23505') { const again = (await call(findExisting))[0]; if (again) return revive(again.id); }   // double-tap race
+        throw e;
       }
-      await call(() => S.sb.from('favorite_items').insert(values));   // return=minimal: no SELECT-policy check on the new row
       return null;
     },
     // Rename a staple. name_key is what de-duplicates, so it has to follow the name.
@@ -599,20 +645,22 @@
 
   /* ------------------------------ price book ------------------------------ */
   const PB_KEY = () => `bpr_${S.uid}_pricebook`;
+  // RLS turns a forbidden UPDATE/DELETE into a silent 0-row success; make that an error so the UI never reports a change that did not happen.
+  const mustTouch = async p => { const rows = await p; if (!Array.isArray(rows) || !rows.length) throw new Error('nothing_changed'); return rows; };
   bp.price = {
     // entries: [{product_name, store, unit_price, base_unit, unit_family, currency, pkg_*, discount_*, source}]
     add(entries, householdId) {
       let n = 0;
       for (const e of entries) {
         if (!(e.unit_price > 0) || !String(e.product_name || '').trim()) continue;
-        enqueue({ type: 'price_add', id: newId(), household_id: householdId || null, observed_at: new Date().toISOString().slice(0, 10), source: 'compare', ...e });
+        enqueue({ type: 'price_add', id: newId(), household_id: householdId || null, observed_at: localDate(), source: 'compare', ...e, type: 'price_add' });
         n++;
       }
       scheduleFlush(0); return n;
     },
     async history() {
       try {
-        const rows = await call(() => S.sb.from('price_entries').select('*').order('observed_at', { ascending: false })
+        const rows = await call(() => S.sb.from('price_entries').select('*').is('deleted_at', null).order('observed_at', { ascending: false })
           .order('created_at', { ascending: false }).limit(1500));
         try { localStorage.setItem(PB_KEY(), JSON.stringify(rows)); } catch (e) { /* cache is best effort */ }
         return { rows, cached: false };
@@ -622,15 +670,16 @@
         throw e;
       }
     },
-    remove: id => call(() => S.sb.from('price_entries').update({ deleted_at: new Date().toISOString() }).eq('id', id)),
+    remove: id => mustTouch(call(() => S.sb.from('price_entries').update({ deleted_at: new Date().toISOString() }).eq('id', id).select('id'))),
     targets: () => call(() => S.sb.from('price_targets').select('*').order('updated_at', { ascending: false })),
     setTarget: t => call(() => S.sb.from('price_targets').upsert({
       product_key: normKey(t.product_name), product_name: t.product_name, target_unit_price: t.target_unit_price,
       base_unit: t.base_unit, store: t.store || '', active: true, updated_at: new Date().toISOString(),
     }, { onConflict: 'user_id,product_key,base_unit,store' })),
-    deleteTarget: id => call(() => S.sb.from('price_targets').delete().eq('id', id)),
+    deleteTarget: id => mustTouch(call(() => S.sb.from('price_targets').delete().eq('id', id).select('id'))),
     alerts: () => call(() => S.sb.from('price_alerts').select('*').is('read_at', null).order('created_at', { ascending: false }).limit(50)),
-    markAlertsRead: () => call(() => S.sb.from('price_alerts').update({ read_at: new Date().toISOString() }).is('read_at', null)),
+    // pass the ids that were actually shown; without ids every unread alert is marked (old behaviour)
+    markAlertsRead: ids => { let q = S.sb.from('price_alerts').update({ read_at: new Date().toISOString() }).is('read_at', null); if (Array.isArray(ids)) { if (!ids.length) return Promise.resolve([]); q = q.in('id', ids); } return call(() => q); },
   };
   // Must match SQL bp_name_key(): lower-case, non-alphanumerics -> single space, trimmed.
   function normKey(t) { return String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); }
@@ -682,7 +731,12 @@
       else if (d.discount_type === 'bogo') { dv = d.get_qty / (d.buy_qty + d.get_qty) * 100; dt = 'p'; }
       return { n: d.product_name + (d.store ? ' at ' + d.store : ''), p: +d.pkg_price, s: +d.pkg_size, q: +d.pkg_qty, u: d.pkg_unit, dv, dt };
     },
-    list: () => call(() => S.sb.from('deals').select('*').is('deleted_at', null).order('valid_to', { ascending: true, nullsFirst: false }).limit(300)),
+    // Expired deals are hidden by default: oldest-first ordering plus the 300 cap used to push CURRENT deals off the end.
+    list: opts => {
+      let q = S.sb.from('deals').select('*').is('deleted_at', null);
+      if (!(opts && opts.includeExpired)) q = q.or(`valid_to.is.null,valid_to.gte.${localDate()}`);
+      return call(() => q.order('valid_to', { ascending: true, nullsFirst: false }).limit(300));
+    },
     add: d => call(() => S.sb.from('deals').insert(d).select().single()),
     update: (id, d) => call(() => S.sb.from('deals').update(d).eq('id', id).select().single()),
     clip: (id, clipped) => call(() => S.sb.from('deals').update({ clipped }).eq('id', id)),
