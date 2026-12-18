@@ -62,7 +62,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'No billing account found for this user yet.' });
     }
 
-    const origin = req.headers.origin || `https://${req.headers.host}`;
+    const origin = process.env.SITE_URL || req.headers.origin || `https://${req.headers.host}`;
     const r = await fetch('https://api.stripe.com/v1/billing_portal/sessions', {
       method: 'POST',
       headers: {
