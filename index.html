@@ -2163,7 +2163,7 @@ async function refreshUserPlan(){
     const { data, error } = await _sb.from('subscriptions').select('plan,status,current_period_end,trial_end').eq('user_id', user.id).maybeSingle();
     if(error) throw error;                       // supabase-js RETURNS errors instead of throwing them
     if(generation !== _accountGeneration || user.id !== _sbSessionId()) return { ok: false, pro: false };
-    const serverPro = !!(data && data.plan === 'pro' && (data.status === 'active' || data.status === 'trialing'));
+    const serverPro = !!(data && data.plan === 'pro' && ['active', 'trialing', 'past_due'].includes(data.status));   // must match the server: past_due keeps Pro during Stripe's retry window
     userPlan = serverPro ? 'pro' : 'free';
     lastSubRow = data || null;
     // Webhook-lag grace: right after checkout the subscriptions row can lag behind Stripe by a few seconds.
