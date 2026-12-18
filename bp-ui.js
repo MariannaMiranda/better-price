@@ -625,7 +625,7 @@
   `;
 
   /* ------------------------------ mount ------------------------------ */
-  let mounted = false, pill, pillText$, srEl, hubBtn, bar, alertCount = 0;
+  let mounted = false, pill, pillText$, srEl, hubBtn, bar, alertCount = 0, shownAlertIds;
   ui.mount = function () {
     if (mounted) return; mounted = true;
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -819,7 +819,7 @@
       if (a === 'tab') return showTab(el.dataset.k);
       if (a === 'product') return renderProduct(el.dataset.k);
       if (a === 'back') return showTab('book');
-      if (a === 'readalerts') { await bp.price.markAlertsRead(); alertCount = 0; setBadge(); return showTab('book'); }
+      if (a === 'readalerts') { await bp.price.markAlertsRead(shownAlertIds); alertCount = 0; setBadge(); return showTab('book'); }
       if (a === 'settarget') return saveTarget(el.dataset.k);
       if (a === 'deltarget') {
         await bp.price.deleteTarget(el.dataset.id);
@@ -938,7 +938,7 @@
 
   async function renderBook() {
     const [{ rows, cached }, targets, alerts] = await Promise.all([bp.price.history(), bp.price.targets().catch(() => []), bp.price.alerts().catch(() => [])]);
-    pbRows = rows; pbTargets = targets;
+    pbRows = rows; pbTargets = targets; shownAlertIds = alerts.map(a => a.id);
     const groups = new Map();
     rows.forEach(r => { const k = groupKey(r); (groups.get(k) || groups.set(k, []).get(k)).push(r); });
     let html = cached ? `<div class="bpx-note">${h(tr('pb_cached'))}</div>` : '';
