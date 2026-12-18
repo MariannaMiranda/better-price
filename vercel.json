@@ -1,13 +1,28 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|.*\\.[A-Za-z0-9]+$).*)",
       "destination": "/index.html"
     }
   ],
   "functions": {
     "api/penny.js": {
       "maxDuration": 30
+    },
+    "api/delete-account.js": {
+      "maxDuration": 30
+    },
+    "api/create-checkout-session.js": {
+      "maxDuration": 30
+    },
+    "api/create-portal-session.js": {
+      "maxDuration": 15
+    },
+    "api/stripe-webhook.js": {
+      "maxDuration": 15
+    },
+    "api/deals-import.js": {
+      "maxDuration": 15
     }
   },
   "headers": [
