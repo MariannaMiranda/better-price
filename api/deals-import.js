@@ -36,6 +36,7 @@ function parseCsv(text) {
   return rows;
 }
 
+const isRealDate = (t) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return false; const d = new Date(t + 'T00:00:00Z'); return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === t; };
 const num = (v) => { if (v == null || String(v).trim() === '') return null; const n = Number(String(v).replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : NaN; };
 
 function toDeal(cells) {
@@ -48,11 +49,11 @@ function toDeal(cells) {
   const to = g('valid_to');
   if (!product) return { error: 'missing product' };
   if (!['weekly_ad', 'coupon'].includes(kind)) return { error: 'kind must be weekly_ad or coupon' };
-  if (!(price >= 0) || price > 10000) return { error: 'bad price' };
+  if (price === null || !(price >= 0) || price > 10000) return { error: 'bad price' };   // null (blank) used to pass because null >= 0
   if (!(size > 0) || size > 1e6) return { error: 'bad size' };
   if (!(qty > 0) || qty > 1000) return { error: 'bad qty' };
   if (!UNITS.has(unit)) return { error: `unknown unit "${unit}"` };
-  if (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) return { error: 'valid_to must be YYYY-MM-DD' };
+  if (to && !isRealDate(to)) return { error: 'valid_to must be a real date, YYYY-MM-DD' };
   const d = { product_name: product, store, kind, pkg_price: price, pkg_size: size, pkg_qty: qty, pkg_unit: unit, valid_to: to || null, source: 'import' };
   if (dtype) {
     if (!['p', 'd', 'bogo'].includes(dtype)) return { error: 'discount_type must be p, d or bogo' };
@@ -61,7 +62,7 @@ function toDeal(cells) {
       if (!Number.isInteger(buy) || !Number.isInteger(get) || buy < 1 || get < 1) return { error: 'bogo needs whole buy_qty and get_qty' };
       d.buy_qty = buy; d.get_qty = get;
     } else {
-      if (!(dval >= 0)) return { error: 'bad discount_value' };
+      if (dval === null || !(dval >= 0)) return { error: 'bad discount_value' };
       if (dtype === 'p' && dval > 100) return { error: 'percent over 100' };
       d.discount_value = dval;
     }
@@ -81,13 +82,14 @@ export default async function handler(req, res) {
   if (csv.length > MAX_CSV_CHARS) return res.status(413).json({ error: 'That file is too large (100 KB max).' });
 
   let rows = parseCsv(csv);
-  if (rows.length && String(rows[0][0]).trim().toLowerCase() === 'store') rows = rows.slice(1);   // optional header
+  let rowOffset = 0;
+  if (rows.length && String(rows[0][0]).trim().toLowerCase() === 'store') { rows = rows.slice(1); rowOffset = 1; }   // optional header
   if (rows.length > MAX_ROWS) return res.status(413).json({ error: `Too many rows (${MAX_ROWS} max per import).` });
 
   const deals = [], problems = [];
   rows.forEach((cells, i) => {
     const r = toDeal(cells);
-    if (r.deal) deals.push(r.deal); else problems.push(`row ${i + 1}: ${r.error}`);
+    if (r.deal) deals.push(r.deal); else problems.push(`row ${i + 1 + rowOffset}: ${r.error}`);
   });
   if (!deals.length) return res.status(400).json({ error: 'No valid rows. ' + problems.slice(0, 3).join('; ') });
 
