@@ -7368,28 +7368,29 @@ async function pennyGroupContext(){
   }finally{
     clearTimeout(timeout);
   }
-  async function pennyDealContext(){
-    const userId = window.bp?.me?.() || '';
-    if(userId !== _pennyDealCacheUser){ _pennyDealCache = []; _pennyDealCacheAt = 0; _pennyDealCacheUser = userId; }
-    if(Date.now() - _pennyDealCacheAt < 60000) return _pennyDealCache;
-    if(!window.bp?.enabled || !bp.deals?.list) return _pennyDealCache;
-    let timeout;
-    try{
-      const deals = await Promise.race([
-        bp.deals.list(),
-        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Deal context timed out')), 2500); })
-      ]);
-      _pennyDealCache = Array.isArray(deals) ? deals : [];
-      _pennyDealCacheAt = Date.now();
-    }catch(e){
-      console.warn('Penny deal context unavailable:', e?.message || e);
-      _pennyDealCacheAt = Date.now();
-    }finally{
-      clearTimeout(timeout);
-    }
-    return _pennyDealCache;
-  }
   return _pennyGroupCache;
+}
+
+async function pennyDealContext(){
+  const userId = window.bp?.me?.() || '';
+  if(userId !== _pennyDealCacheUser){ _pennyDealCache = []; _pennyDealCacheAt = 0; _pennyDealCacheUser = userId; }
+  if(Date.now() - _pennyDealCacheAt < 60000) return _pennyDealCache;
+  if(!window.bp?.enabled || !bp.deals?.list) return _pennyDealCache;
+  let timeout;
+  try{
+    const deals = await Promise.race([
+      bp.deals.list(),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Deal context timed out')), 2500); })
+    ]);
+    _pennyDealCache = Array.isArray(deals) ? deals : [];
+    _pennyDealCacheAt = Date.now();
+  }catch(e){
+    console.warn('Penny deal context unavailable:', e?.message || e);
+    _pennyDealCacheAt = Date.now();
+  }finally{
+    clearTimeout(timeout);
+  }
+  return _pennyDealCache;
 }
 
 async function buildSys(){
@@ -7753,7 +7754,7 @@ async function sendLandingPenny(imageDataUrl){
     document.getElementById('lp-typing')?.remove();
     let shown = reply;
     if(reply && localStorage.getItem('bp_session')){
-      const r = pennyExecuteActions(reply);
+      const r = pennyExecuteActions(reply, text || '');
       shown = (typeof r === 'object' ? r.text : r) || reply;
     }
     lpAddMsg('penny', shown || 'Hmm, I had trouble responding. Try again!');
@@ -7923,7 +7924,10 @@ function pennyAsksNewList(t){ return !pennyForbidsNewList(t) && /\b(create|make|
 function pennyClaimsListChange(reply, userText){
   const claim = /\b(I(?:['’]ve| have)?(?: just| now| also)? (added|removed|deleted|updated|changed|checked|unchecked|marked|created|moved|renamed|cleared)|(has|have) been (added|removed|deleted|updated|changed|checked|unchecked|marked|created|moved|renamed|cleared)|now shows?|is now (checked|unchecked)|let me (do that|add|remove|delete|update|check|mark)|(adding|removing|updating|checking off) (it|that|them)|(he|ha sido|han sido) (agregad|añadid|eliminad|actualizad|marcad|cread)\w*|(adicionei|removi|atualizei|marquei|criei|foi adicionad|foram adicionad)\w*|(agregué|añadí|eliminé|actualicé|marqué|creé))/i;
   const wantsChange = /\b(add|put|remove|delete|mark|check|uncheck|change|edit|update|create|make|rename|move|clear|agrega|añade|elimina|quita|marca|cambia|crea|adicione|remova|marque|mude|crie)\b/i;
-  return claim.test(reply) && (wantsChange.test(userText) || /\b(list|lista)\b/i.test(reply));
+  // State wording ("is marked as checked") also answers plain questions, so it only counts after a change request.
+  const state = /\b(is|are|was|were)( now| already| successfully)? (marked|checked|unchecked|updated|added|removed|deleted|changed)\b|\b(has|have) (now |already )?been (successfully )?(added|removed|deleted|updated|changed|checked|marked)|\bI(?:['’]ve| have)? successfully \w+ed\b|\b(updated|line|list|quantity)\b[^.!?]{0,30}\bshows?\b/i;
+  const asked = wantsChange.test(userText);
+  return (claim.test(reply) && (asked || /\b(list|lista)\b/i.test(reply))) || (state.test(reply) && asked);
 }
 // The count the user typed right before the item name ("add 2 apples"), or 0.
 function pennyQtyFromUser(name, userText){
@@ -7932,6 +7936,18 @@ function pennyQtyFromUser(name, userText){
   if(!stem) return 0;
   const m = new RegExp('(?:^|\\s)(\\d{1,3}|' + Object.keys(words).join('|') + ')\\s*(?:x|×)?\\s+(?:of\\s+)?' + stem, 'i').exec(userText);
   return m ? (words[m[1].toLowerCase()] || Number(m[1])) : 0;
+}
+
+function pennyRealDirections(userText){
+  const L = (en, es, pt) => lang==='es' ? es : lang==='pt' ? pt : en;
+  const on = !!window.bp?.enabled;
+  if(/alert|alerta/i.test(userText)) return on
+    ? L('I can’t set alerts myself. Tap the price-tag icon at the top, open Price history, tap a product, enter a target price and tap Set alert. Save the product from a comparison first.','No puedo crear alertas. Toca el icono de etiqueta arriba, abre el historial de precios, toca un producto, escribe el precio objetivo y confirma. Primero guarda el producto desde una comparación.','Não posso criar alertas. Toque no ícone de etiqueta no topo, abra o histórico de preços, toque em um produto, informe o preço desejado e confirme. Antes, salve o produto a partir de uma comparação.')
+    : L('Price alerts aren’t available in this session.','Las alertas de precio no están disponibles en esta sesión.','Os alertas de preço não estão disponíveis nesta sessão.');
+  if(/share|email|compart|correo|e-mail/i.test(userText)) return on
+    ? L('To share a list, open the Grocery tab, tap Groups, create or join a group, then choose it for that list. Emailing a list isn’t supported.','Para compartir una lista, abre Compras, toca Grupos, crea o únete a un grupo y elígelo para esa lista. No se puede enviar por correo.','Para compartilhar uma lista, abra Compras, toque em Grupos, crie ou entre em um grupo e escolha-o para a lista. Não é possível enviar por e-mail.')
+    : L('List sharing isn’t available in this session.','Compartir listas no está disponible en esta sesión.','O compartilhamento de listas não está disponível nesta sessão.');
+  return L('I’m not sure where that is, and it may not be supported in this app.','No sé dónde está eso; puede que la app no lo permita.','Não sei onde fica; talvez o app não tenha isso.');
 }
 
 function pennyEnsureList(name){
@@ -8073,7 +8089,7 @@ function pennyNormalizeCommands(raw){
   return t;
 }
 
-function pennyExecuteActions(rawText){
+function pennyExecuteActions(rawText, typed){
   rawText = pennyNormalizeCommands(rawText);
 
 
@@ -8090,8 +8106,9 @@ function pennyExecuteActions(rawText){
     // the tag was malformed or truncated, so nothing was loaded; never leave the user thinking it was
     cleanText += '\n\n' + (lang==='es'?'(No pude cargar las tarjetas en Comparar esta vez. ¿Quieres que lo intente de nuevo?)':lang==='pt'?'(Não consegui carregar os cartões em Comparar desta vez. Quer que eu tente de novo?)':"(I couldn't load those into the Compare tab this time. Want me to try again?)");
   }
-  const userText = (()=>{ const c = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || ''; return typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p && p.text || '').join(' ') : ''; })();
+  const userText = typed !== undefined ? typed : (()=>{ const c = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || ''; return typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p && p.text || '').join(' ') : ''; })();
   const nothingChanged = lang==='es'?'No cambié nada en tus listas. ¿Puedes decirme otra vez qué artículo y qué lista?':lang==='pt'?'Não mudei nada nas suas listas. Pode repetir qual item e qual lista?':"I didn't change anything in your lists. Could you tell me the item and list again?";
+  if(!commands.length && /savings tab|bell icon|add new alert|three[- ]?dots?|⋮|\bmore\b (menu|button)/i.test(cleanText)) return pennyRealDirections(userText);
   if(!commands.length && pennyClaimsListChange(cleanText, userText)) return nothingChanged;
   if(!commands.length) return cleanText || (lang==='es'?'No pude hacer eso esta vez. ¿Puedes decírmelo de otra forma?':lang==='pt'?'Não consegui fazer isso desta vez. Pode dizer de outro jeito?':"I couldn't do that one. Could you say it a different way?");
 
@@ -8102,7 +8119,7 @@ function pennyExecuteActions(rawText){
   let compareLink = false; // true once LOADCOMPARE filled the Compare tab — for the "View in Compare" chip
   
 const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
-  const lastUserRaw = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || '';
+  const lastUserRaw = userText;
   const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : (Array.isArray(lastUserRaw) ? lastUserRaw.map(p => p && p.text || '').join(' ') : '');
   const askedToDestroy = /\b(delete|remove|clear|erase|get rid|take off|borra|borrar|elimina|eliminar|quita|quitar|limpia|apaga|apagar|remove|tira|tirar|exclui|excluir|limpar)\b/i.test(lastUser);
   // Anything that changes or removes existing data must be traceable to the USER's own message, not to text that
