@@ -1210,6 +1210,29 @@ body.dark .unit-warn strong{color:#fde68a;}
 body.dark .onboard-next,body.dark .ce-resend{background:#1a3d66;color:#eef2ff;}
 body.dark .onboard-next:hover,body.dark .ce-resend:hover{background:#1e4d80;}
 body.dark .bm-num{color:#34d399;}
+/* ---- mobile QA fixes ---- */
+#err-pass,#err-fpemail{position:static;margin-top:8px;width:100%;}
+#err-pass::before,#err-pass::after,#err-fpemail::before,#err-fpemail::after{display:none;}
+.input-wrap:has(#err-pass[style*="flex"]) .toggle-pass{top:24px;}
+.history-item>div,.preset-card>div:first-child{flex:1;min-width:0;}
+.h-winner,.h-detail,.preset-name-txt,.gi-meta{overflow-wrap:anywhere;}
+.del-btn{flex-shrink:0;}
+@media(max-width:420px){
+  .grocery-item{flex-wrap:wrap;}
+  .gi-info{flex-basis:calc(100% - 44px);}
+  .gi-name{white-space:normal;overflow-wrap:anywhere;}
+  .gi-price{margin-left:36px;}
+  .gi-actions{margin-left:auto;}
+  .penny-input-row{flex-wrap:wrap;}
+  .penny-textarea{order:-1;flex-basis:100%;}
+  .penny-send-btn{margin-left:auto;}
+}
+@media(max-height:450px){
+  #tab-compare{padding-right:64px;}
+  #landing-penny-fab{width:44px;height:44px;right:10px;bottom:10px;}
+  #landing-penny-popup{top:auto;bottom:8px;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);}
+  .lp-msgs{min-height:0;}
+}
 </style>
 </head>
 <body>
@@ -1577,7 +1600,7 @@ body.dark .bm-num{color:#34d399;}
       <div class="grocery-content" id="groceryContent">
         <div class="no-list-state">
           <svg viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="2"/></svg>
-          <p>Create a list to get started.<br>Use "New List" on the left.</p>
+          <p>Create a list to get started.<br>Tap "New List" to begin.</p>
         </div>
       </div>
     </div>
@@ -1743,7 +1766,7 @@ body.dark .bm-num{color:#34d399;}
 
     <div class="help-section">
       <div class="help-h">Grocery Tab</div>
-      <div class="help-step"><div class="help-num">1</div><div><div class="help-step-title">Create a list</div><div class="help-step-desc">Tap <strong>New List</strong> on the left sidebar and give it a name — like "Weekly Shop" or "Costco Run".</div></div></div>
+      <div class="help-step"><div class="help-num">1</div><div><div class="help-step-title">Create a list</div><div class="help-step-desc">Tap <strong>New List</strong> and give it a name — like "Weekly Shop" or "Costco Run".</div></div></div>
       <div class="help-step"><div class="help-num">2</div><div><div class="help-step-title">Add items</div><div class="help-step-desc">Use the form to add items with a quantity, price, store, and any notes (e.g. "organic only"). Or ask <strong>Penny</strong> to add items for you.</div></div></div>
       <div class="help-step"><div class="help-num">3</div><div><div class="help-step-title">Shop and check off</div><div class="help-step-desc">While shopping, tap the checkbox next to each item. When done, use <strong>Clear Checked</strong> to reset the list for next time.</div></div></div>
     </div>
@@ -1814,7 +1837,7 @@ body.dark .bm-num{color:#34d399;}
     <div class="profile-section">
       <div class="profile-section-title">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5L18 21l-6-4-6 4 1.5-7.5L2 9h7z"/></svg>
-        <span>Plan &amp; Billing</span>
+        <span id="billingCardTitle">Plan &amp; Billing</span>
       </div>
       <div id="profilePlanStatus" style="font-size:14px;margin-bottom:12px;">Free plan</div>
       <div id="profilePlanFreeBtns" style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -2302,17 +2325,17 @@ function updateProfilePlanUI(){
   if(!statusEl) return;
   if(userPlan === 'pro'){
     if(lastSubRow?.status === 'trialing' && lastSubRow?.trial_end){
-      statusEl.textContent = 'Free trial — ends ' + new Date(lastSubRow.trial_end).toLocaleDateString();
+      statusEl.textContent = bill().ends + new Date(lastSubRow.trial_end).toLocaleDateString();
     } else {
       const renews = lastSubRow?.current_period_end
-        ? ' — renews ' + new Date(lastSubRow.current_period_end).toLocaleDateString()
+        ? bill().renews + new Date(lastSubRow.current_period_end).toLocaleDateString()
         : '';
-      statusEl.textContent = 'Pro plan' + renews;
+      statusEl.textContent = bill().pro + renews;
     }
     freeBtns.style.display = 'none';
     manageBtn.style.display = 'inline-block';
   } else {
-    statusEl.textContent = 'Free plan';
+    statusEl.textContent = bill().free;
     freeBtns.style.display = 'flex';
     manageBtn.style.display = 'none';
   }
@@ -2321,6 +2344,40 @@ function updateProfilePlanUI(){
 function updateAdVisibility(){
   const banner = document.getElementById('adBanner');
   if(banner) banner.style.display = (userPlan === 'pro') ? 'none' : 'flex';
+}
+
+const BILL = {
+  en:{ title:'Go Pro', b:['Unlimited Penny AI messages','Unlimited barcode & photo scans','Unlimited grocery lists','No ads'], trial:'Try free for 7 days', monthly:'Monthly — $4.99/mo', yearly:'Yearly — $39.99/yr', no:'Not now',
+    scan:"You've used all 5 free scans for today. Go Pro for unlimited scanning, unlimited Penny messages, unlimited lists, and no ads.",
+    plans:'Pick a plan to unlock unlimited Penny messages, unlimited scans, unlimited lists, and no ads. Start with a 7-day free trial.',
+    lists:n=>`Free accounts get up to ${n} grocery lists. Go Pro for unlimited lists, unlimited Penny, and no ads.`,
+    other:"You've used your free Penny messages for now. Go Pro for unlimited Penny, unlimited scans, unlimited lists, and no ads.",
+    card:'Plan & Billing', free:'Free plan', pro:'Pro plan', renews:' — renews ', ends:'Free trial — ends ', view:'View plans', manage:'Manage Billing' },
+  es:{ title:'Hazte Pro', b:['Mensajes ilimitados con Penny','Escaneos ilimitados de códigos y fotos','Listas de compras ilimitadas','Sin anuncios'], trial:'Prueba gratis por 7 días', monthly:'Mensual — $4.99/mes', yearly:'Anual — $39.99/año', no:'Ahora no',
+    scan:'Ya usaste tus 5 escaneos gratis de hoy. Hazte Pro para escaneos, mensajes y listas ilimitados, sin anuncios.',
+    plans:'Elige un plan para tener mensajes, escaneos y listas ilimitados, sin anuncios. Empieza con 7 días gratis.',
+    lists:n=>`Las cuentas gratis tienen hasta ${n} listas de compras. Hazte Pro para listas y mensajes ilimitados, sin anuncios.`,
+    other:'Ya usaste tus mensajes gratis con Penny por ahora. Hazte Pro para mensajes, escaneos y listas ilimitados, sin anuncios.',
+    card:'Plan y facturación', free:'Plan gratis', pro:'Plan Pro', renews:' — se renueva el ', ends:'Prueba gratis — termina el ', view:'Ver planes', manage:'Administrar facturación' },
+  pt:{ title:'Seja Pro', b:['Mensagens ilimitadas com a Penny','Leituras ilimitadas de códigos e fotos','Listas de compras ilimitadas','Sem anúncios'], trial:'Teste grátis por 7 dias', monthly:'Mensal — $4.99/mês', yearly:'Anual — $39.99/ano', no:'Agora não',
+    scan:'Você usou as 5 leituras grátis de hoje. Seja Pro para leituras, mensagens e listas ilimitadas, sem anúncios.',
+    plans:'Escolha um plano para ter mensagens, leituras e listas ilimitadas, sem anúncios. Comece com 7 dias grátis.',
+    lists:n=>`Contas grátis têm até ${n} listas de compras. Seja Pro para listas e mensagens ilimitadas, sem anúncios.`,
+    other:'Você usou suas mensagens grátis com a Penny por enquanto. Seja Pro para mensagens, leituras e listas ilimitadas, sem anúncios.',
+    card:'Plano e cobrança', free:'Plano grátis', pro:'Plano Pro', renews:' — renova em ', ends:'Teste grátis — termina em ', view:'Ver planos', manage:'Gerenciar cobrança' },
+};
+function bill(){ return BILL[lang] || BILL.en; }
+function applyBillingLang(){
+  const b=bill(), q=s=>document.querySelector(s);
+  const set=(el,v)=>{ if(el) el.textContent=v; };
+  set(q('#upgradeModal .modal-title'), b.title);
+  document.querySelectorAll('#upgradeModal li').forEach((li,i)=>set(li,b.b[i]));
+  const btns=document.querySelectorAll('#upgradeModal .modal-btn-row button');
+  [b.trial,b.monthly,b.yearly,b.no].forEach((v,i)=>set(btns[i],v));
+  set(q('#billingCardTitle'), b.card);
+  set(q('#profileViewPlansBtn'), b.view);
+  set(q('#profilePlanManageBtn'), b.manage);
+  updateProfilePlanUI();
 }
 
 function openUpgradeModal(reason){
@@ -2333,13 +2390,9 @@ function openUpgradeModal(reason){
   }
   const msgEl = document.getElementById('upgradeModalMsg');
   if(msgEl){
-    msgEl.textContent = reason === 'scan'
-      ? "You've used all 5 free scans for today. Go Pro for unlimited scanning, unlimited Penny messages, unlimited lists, and no ads."
-      : reason === 'plans'
-      ? "Pick a plan to unlock unlimited Penny messages, unlimited scans, unlimited lists, and no ads. Start with a 7-day free trial."
-      : reason === 'lists'
-      ? `Free accounts get up to ${FREE_LIST_LIMIT} grocery lists. Go Pro for unlimited lists, unlimited Penny, and no ads.`
-      : "You've used your free Penny messages for now. Go Pro for unlimited Penny, unlimited scans, unlimited lists, and no ads.";
+    const b = bill();
+    msgEl.textContent = reason === 'scan' ? b.scan : reason === 'plans' ? b.plans : reason === 'lists' ? b.lists(FREE_LIST_LIMIT) : b.other;
+    applyBillingLang();
   }
   openModal('upgradeModal');
 }
@@ -2694,7 +2747,7 @@ const TRANSLATIONS = {
     analysisPh:'Results will appear here...',
     historyTitle:'Comparison History', clearAll:'Clear All',
     navMyLists:'MY LISTS', newListBtn:'New List',
-    groceryEmpty:'Create a list to get started.\nUse "New List" on the left.',
+    groceryEmpty:'Create a list to get started.\nTap "New List" to begin.',
     presetsTitle:'Saved Presets', saveCurrent:'Save Current',
     presetPh:'Name this preset (e.g. Mayonnaise)',
     presetSave:'Save', presetCancel:'Cancel',
@@ -2741,7 +2794,7 @@ const TRANSLATIONS = {
     ht2title:'Copy Grocery Items', ht2desc:'Each grocery item has a copy button — copy it to any list in one tap.',
     ht3title:'Compare Up to 8 Items', ht3desc:'Go to Settings and increase the item count to compare up to 8 products at once.',
     helpPenny:'Penny (AI Advisor)', helpHistory:'History Tab', helpProfile:'Profile Tab',
-    hg1title:'Create a list', hg1desc:'Tap New List on the left sidebar and give it a name — like "Weekly Shop" or "Costco Run".',
+    hg1title:'Create a list', hg1desc:'Tap New List and give it a name — like "Weekly Shop" or "Costco Run".',
     hg2title:'Add items', hg2desc:'Use the form to add items with a quantity, price, store, and any notes. Or ask Penny to add items for you.',
     hg3title:'Shop and check off', hg3desc:'While shopping, tap the checkbox next to each item. When done, use Clear Checked to reset the list for next time.',
     hp1title:'Save a comparison', hp1desc:'After setting up products on the Compare tab, go to Presets and tap Save Current. Give it a name so you can find it later.',
@@ -2854,7 +2907,7 @@ const TRANSLATIONS = {
     analysisPh:'Los resultados aparecerán aquí...',
     historyTitle:'Historial de comparaciones', clearAll:'Borrar todo',
     navMyLists:'MIS LISTAS', newListBtn:'Nueva lista',
-    groceryEmpty:'Crea una lista para empezar.\nUsa "Nueva lista" a la izquierda.',
+    groceryEmpty:'Crea una lista para empezar.\nToca "Nueva lista" para empezar.',
     presetsTitle:'Preajustes guardados', saveCurrent:'Guardar actual',
     presetPh:'Nombre del preajuste (p.ej. Mayonesa)',
     presetSave:'Guardar', presetCancel:'Cancelar',
@@ -2899,7 +2952,7 @@ const TRANSLATIONS = {
     ht2title:'Copiar artículos de la lista', ht2desc:'Cada artículo tiene un botón de copia.',
     ht3title:'Compara hasta 8 artículos', ht3desc:'Ve a Ajustes y aumenta el número de artículos hasta 8.',
     helpPenny:'Penny (Asistente IA)', helpHistory:'Pestaña Historial', helpProfile:'Pestaña Perfil',
-    hg1title:'Crear una lista', hg1desc:'Toca "Nueva lista" en el panel izquierdo y ponle un nombre.',
+    hg1title:'Crear una lista', hg1desc:'Toca "Nueva lista" y ponle un nombre.',
     hg2title:'Agregar artículos', hg2desc:'Usa el formulario para agregar artículos con cantidad, precio, tienda y notas. O pídele a Penny que los agregue.',
     hg3title:'Comprar y marcar', hg3desc:'Al comprar, toca la casilla junto a cada artículo. Al terminar, usa "Desmarcar" para reiniciar la lista.',
     hp1title:'Guardar una comparación', hp1desc:'Configura los productos en Comparar, ve a Preajustes y toca "Guardar actual".',
@@ -3013,7 +3066,7 @@ const TRANSLATIONS = {
     analysisPh:'Os resultados aparecerão aqui...',
     historyTitle:'Histórico de comparações', clearAll:'Limpar tudo',
     navMyLists:'MINHAS LISTAS', newListBtn:'Nova lista',
-    groceryEmpty:'Crie uma lista para começar.\nUse "Nova lista" à esquerda.',
+    groceryEmpty:'Crie uma lista para começar.\nToque em "Nova lista" para começar.',
     presetsTitle:'Predefinições salvas', saveCurrent:'Salvar atual',
     presetPh:'Nome da predefinição (ex. Maionese)',
     presetSave:'Salvar', presetCancel:'Cancelar',
@@ -3058,7 +3111,7 @@ const TRANSLATIONS = {
     ht2title:'Copiar itens da lista', ht2desc:'Cada item tem um botão de cópia.',
     ht3title:'Compare até 8 itens', ht3desc:'Vá em Configurações e aumente o número de itens até 8.',
     helpPenny:'Penny (Assistente IA)', helpHistory:'Aba Histórico', helpProfile:'Aba Perfil',
-    hg1title:'Criar uma lista', hg1desc:'Toque em "Nova lista" na barra lateral esquerda e dê um nome.',
+    hg1title:'Criar uma lista', hg1desc:'Toque em "Nova lista" e dê um nome.',
     hg2title:'Adicionar itens', hg2desc:'Use o formulário para adicionar itens com quantidade, preço, loja e observações. Ou peça à Penny para adicionar.',
     hg3title:'Comprar e marcar', hg3desc:'Ao comprar, toque na caixa ao lado de cada item. Ao terminar, use "Desmarcar tudo" para reiniciar a lista.',
     hp1title:'Salvar uma comparação', hp1desc:'Configure os produtos em Comparar, vá a Predefinições e toque em "Salvar atual".',
@@ -3160,6 +3213,7 @@ const TRANSLATIONS = {
 function T(){ return TRANSLATIONS[lang] || TRANSLATIONS.en; }
 
 function applyLang(){
+  applyBillingLang();
   if(typeof setGuestUI === 'function') setGuestUI(isGuest);
   const t = T();
   const setText = (id, v) => { const el=document.getElementById(id); if(el) el.innerText=v; };
@@ -3312,7 +3366,8 @@ function applyLang(){
 
   const helpModalTips = document.querySelectorAll('#helpModal .help-tip');
   if(helpModalTips[0]) helpModalTips[0].innerText=t.helpCompareTip;
-  // helpModalTips: [0]=Compare, [1]=Presets (static text), [2]=History, [3]=Profile
+  // helpModalTips: [0]=Compare, [1]=Presets, [2]=History, [3]=Profile
+  if(helpModalTips[1]) helpModalTips[1].innerText=lang==='es'?'Los preajustes guardan toda tu comparación (todas las tarjetas con precios, tamaños y nombres) para que la recargues con un toque.':lang==='pt'?'As predefinições salvam toda a sua comparação (todos os cartões com preços, tamanhos e nomes) para você recarregar com um toque.':'Presets save your entire Compare setup — all product cards with prices, sizes, and names — so you can reload any comparison in one tap.';
   if(helpModalTips[2]) helpModalTips[2].innerText=t.helpHistoryTip;
   if(helpModalTips[3]) helpModalTips[3].innerText=t.helpProfileTip;
   const helpBadges = document.querySelectorAll('.help-badge');
@@ -3736,7 +3791,7 @@ async function handleAuth(){
       if(error){
         const errMsg = error.message.toLowerCase();
         if(errMsg.includes('invalid login credentials') || errMsg.includes('user not found')){
-          return showErr('email', 'No account found with this email. Try signing up!');
+          return showErr('pass', lang==='es'?'Correo o contraseña incorrectos. Puedes restablecer tu contraseña.':lang==='pt'?'E-mail ou senha incorretos. Você pode redefinir sua senha.':'Email or password is incorrect. You can reset your password.');
         }
         return showErr('pass', error.message);
       }
@@ -4272,6 +4327,7 @@ function completeOnboarding(){
   document.getElementById('app').style.display='block';
   const session = JSON.parse(localStorage.getItem('bp_session')||'{}');
   document.getElementById('hdr-user-label').innerText = session.name || session.email || '';
+  const carry = snapshotGuestCards();
   loadUserData();
   loadPennySessions();
   ['history','grocery','presets','help','profile','penny'].forEach(n=>{
@@ -4279,6 +4335,7 @@ function completeOnboarding(){
   });
   document.getElementById('tab-compare').style.display='block';
   updateGrid(); renderHistory(); renderListNav(); renderPresets();
+  if(carry) restoreGuestCards(carry);
   if(groceryLists.length){activeListId=groceryLists[0].id; renderGroceryContent();}
   applyLang();
 }
@@ -4999,25 +5056,23 @@ function toggleCardCollapse(i, fromAll){
   syncCollapseAllLabel();
 }
 
+function _anyCardCollapsed(){
+  for(let i=0;i<items;i++){ if(document.getElementById('card-'+i)?.classList.contains('collapsed')) return true; }
+  return false;
+}
 function toggleAllCards(){
   if(!items) return;
-  let anyExpanded=false;
-  for(let i=0;i<items;i++){ if(!document.getElementById('card-'+i)?.classList.contains('collapsed')) anyExpanded=true; }
+  const expand=_anyCardCollapsed();   // any card closed -> open them all, otherwise close them all
   for(let i=0;i<items;i++){
     const card=document.getElementById('card-'+i);
-    if(!card) continue;
-    const isCollapsed=card.classList.contains('collapsed');
-    if(anyExpanded && !isCollapsed) toggleCardCollapse(i, true);
-    else if(!anyExpanded && isCollapsed) toggleCardCollapse(i, true);
+    if(card && card.classList.contains('collapsed')===expand) toggleCardCollapse(i, true);
   }
 }
 
 function syncCollapseAllLabel(){
   if(!items) return;
-  let anyExpanded=false;
-  for(let i=0;i<items;i++){ if(!document.getElementById('card-'+i)?.classList.contains('collapsed')) anyExpanded=true; }
   const span=document.getElementById('txt-collapse-all');
-  if(span) span.textContent = anyExpanded ? (T().collapseAll||'Collapse All') : (T().expandAll||'Expand All');
+  if(span) span.textContent = _anyCardCollapsed() ? (T().expandAll||'Expand All') : (T().collapseAll||'Collapse All');
 }
 
 function uncompareCard(i){
@@ -5037,8 +5092,18 @@ function checkLeadingZero(el){
 }
 
 function flagFieldErr(id){ const el=document.getElementById(id); if(el){ el.style.borderColor='var(--danger)'; el.style.boxShadow='0 0 0 3px rgba(239,68,68,.15)'; try{ el.focus({preventScroll:false}); }catch(e){} } }
-function clearFieldErr(i){ ['s-','q-'].forEach(k=>{ const el=document.getElementById(k+i); if(el){ el.style.borderColor=''; el.style.boxShadow=''; } }); }
-function _expandCard(i){ const c=document.getElementById('card-'+i); if(c){ c.classList.remove('collapsed'); } }
+function clearFieldErr(i){ ['s-','q-','dv-'].forEach(k=>{ const el=document.getElementById(k+i); if(el){ el.style.borderColor=''; el.style.boxShadow=''; } }); }
+function _expandCard(i){ const c=document.getElementById('card-'+i); if(c){ c.classList.remove('collapsed'); syncCollapseAllLabel(); } }
+/* Any edit to a comparison input makes the shown winner stale: drop the report and every card badge. */
+function invalidateResults(){
+  if(!lastAnalysis) return;
+  clearAnalysis();
+  for(let i=0;i<items;i++){
+    document.getElementById('card-'+i)?.classList.remove('best','tied','compared');
+    const r=document.getElementById('res-'+i); if(r) r.innerText='';
+    const cs=document.getElementById('csum-'+i); if(cs) cs.style.display='none';
+  }
+}
 function clearAnalysis(){
   lastAnalysis=''; window.bpLastCompare=[];
   const ab=document.getElementById('analysisBox'); if(ab){ ab.value=''; ab.style.height='auto'; }
@@ -5091,7 +5156,7 @@ function priceKeyDown(idx,e){
   const inp=document.getElementById(`p-${idx}`);
   if(!inp) return;
   if(_allSelected(inp)){
-    if(e.key==='Backspace'||e.key==='Delete'){ e.preventDefault(); inp.dataset.raw=''; inp.value=''; clearPriceErr(idx); return; }
+    if(e.key==='Backspace'||e.key==='Delete'){ e.preventDefault(); inp.dataset.raw=''; inp.value=''; clearPriceErr(idx); invalidateResults(); return; }
     if(/^\d$/.test(e.key)) inp.dataset.raw='';
   }
   if(e.key==='Backspace'){
@@ -5099,12 +5164,12 @@ function priceKeyDown(idx,e){
     let raw=(inp.dataset.raw||'').replace(/\D/g,'');
     raw=raw.slice(0,-1);
     inp.dataset.raw=raw; inp.value=_priceRawFmt(raw);
-    clearPriceErr(idx); return;
+    clearPriceErr(idx); invalidateResults(); return;
   }
   if(e.key==='Delete'){
     e.preventDefault();
     inp.dataset.raw=''; inp.value='';
-    clearPriceErr(idx); return;
+    clearPriceErr(idx); invalidateResults(); return;
   }
   if(!/^\d$/.test(e.key)){ e.preventDefault(); return; }
   e.preventDefault();
@@ -5112,7 +5177,7 @@ function priceKeyDown(idx,e){
   if(raw.length>=6) return;
   raw+=e.key;
   inp.dataset.raw=raw; inp.value=_priceRawFmt(raw);
-  clearPriceErr(idx);
+  clearPriceErr(idx); invalidateResults();
 }
 function onPricePaste(idx,e){
   e.preventDefault();
@@ -5123,7 +5188,7 @@ function onPricePaste(idx,e){
   if(!inp) return;
   const raw=String(Math.round(num*100)).slice(-6);
   inp.dataset.raw=raw; inp.value=_priceRawFmt(raw);
-  clearPriceErr(idx);
+  clearPriceErr(idx); invalidateResults();
 }
 function autoUnit(i){ const u=document.getElementById(`u-${i}`),s=document.getElementById(`s-${i}`); if(u.value==='count'&&!s.value)s.value='1'; }
 
@@ -5198,11 +5263,21 @@ function compare(opts){
         continue;
       }
     }
+    if(!isNaN(p)&&p>0&&dt==='p'&&dv>100){
+      flagFieldErr(`dv-${i}`); setDetailsOpen(i,true); _expandCard(i); hasError=true;
+      errMsg=errMsg||_t3('A percent discount cannot be more than 100.','El descuento en porcentaje no puede superar 100.','O desconto percentual não pode passar de 100.');
+      continue;
+    }
     if(isNaN(s)||s===0) s=u==='count'?1:NaN;
     if(!isNaN(p)&&p>0&&!isNaN(s)&&s>0){
       const net=Math.max(0,(dt==='p'?p*(1-Math.min(dv,100)/100):p-dv))/currRate;
       const total=s*q*UNIT_RATES[u];
       const up=net/total;
+      if(!Number.isFinite(total)||!Number.isFinite(up)||up>1e9){
+        flagFieldErr(`s-${i}`); _expandCard(i); hasError=true;
+        errMsg=errMsg||_t3('That size is too small or too large to calculate.','Ese tamaño es demasiado pequeño o grande para calcular.','Esse tamanho é pequeno ou grande demais para calcular.');
+        continue;
+      }
       const baseUnit=(['oz','lb','g','kg'].includes(u))?'oz':(['ml','l','gal'].includes(u))?'fl oz':(['ft','in','yd','m'].includes(u))?'ft':u;
       results.push({i,n,up,fam:UNIT_FAMILY[u]||u,price:p,size:s,qty:q,unit:u,baseUnit,dv,dt});
       if(up<best)best=up;
@@ -5337,9 +5412,10 @@ function renderListNav(){
 
 function selectList(id){ activeListId=String(id); renderListNav(); renderGroceryContent(); }
 
-function uniqueGroceryListName(name){
+function uniqueGroceryListName(name, excludeId){
   const clean=String(name||'').trim();
   const taken=new Set(groceryLists
+    .filter(list=>String(list.id)!==String(excludeId))
     .map(list=>String(list.name||'').trim().toLowerCase()));
   if(!taken.has(clean.toLowerCase())) return clean;
   const match=/^(.*?)(?:\s+\((\d+)\))$/.exec(clean);
@@ -5373,7 +5449,7 @@ function promptRenameList(id){
   const list=groceryLists.find(l=>String(l.id)===String(id)); if(!list)return;
   document.getElementById('listNameModalTitle').innerText=lang==='en'?'Rename List':lang==='es'?'Renombrar lista':'Renomear lista';
   document.getElementById('listNameInput').value=list.name;
-  listNameCallback = (name) => { list.name=name; saveU('glists',groceryLists); renderListNav(); renderGroceryContent(); showToast(t.toastRenamed,'ok'); };
+  listNameCallback = (name) => { list.name=uniqueGroceryListName(name, list.id); saveU('glists',groceryLists); renderListNav(); renderGroceryContent(); showToast(t.toastRenamed,'ok'); };
   openModal('listNameModal');
   setTimeout(()=>document.getElementById('listNameInput').focus(),100);
 }
@@ -5867,6 +5943,7 @@ function renderProfileTab(){
   if(firstEl) firstEl.value = session.firstName || '';
   if(lastEl)  lastEl.value  = session.lastName  || '';
   if(emailEl) emailEl.value = email;
+  refreshProfileNames();   // another browser may have changed the name since this session was cached
 
   ['profile-new-pass','profile-confirm-pass'].forEach(id=>{ const el=document.getElementById(id); if(el){ el.value=''; el.type='password'; } });
 
@@ -6064,6 +6141,24 @@ async function deleteAccount(){
   setTimeout(() => location.reload(), 1200);
 }
 
+async function refreshProfileNames(){
+  try {
+    const { data: { user } } = await _sb.auth.getUser();
+    const s = JSON.parse(localStorage.getItem('bp_session')||'{}');
+    if(!user || user.id !== s.userId) return;
+    const meta = user.user_metadata || {};
+    [['profile-firstname','firstName'],['profile-lastname','lastName']].forEach(([id,k])=>{
+      if(meta[k] === undefined) return;
+      const el = document.getElementById(id);
+      if(el && el.value === (s[k]||'')) el.value = meta[k];   // never overwrite something being typed
+      s[k] = meta[k];
+    });
+    if(meta.name) s.name = meta.name;
+    localStorage.setItem('bp_session', JSON.stringify(s));
+    const hdr = document.getElementById('hdr-user-label'); if(hdr) hdr.innerText = s.name || s.email || '';
+  } catch(e){ console.warn('profile refresh failed', e); }
+}
+
 function confirmSaveProfile(){
   const t = T();
   showConfirm(t.profileSave||'Save Changes', lang==='es'?'¿Estás seguro de que quieres guardar los cambios?':lang==='pt'?'Tem certeza que deseja salvar as alterações?':'Are you sure you want to save your changes?', saveProfile);
@@ -6150,7 +6245,13 @@ async function saveProfile(){
 
   const emailInputEl = document.getElementById('profile-email');
   const newEmail = (emailInputEl?.value || '').trim().toLowerCase();
-  if(newEmail && newEmail !== email && newEmail.includes('@') && newEmail.split('@')[1]?.includes('.')){
+  const emailChanged = newEmail !== String(email).toLowerCase();
+  if(emailChanged && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)){
+    showToast(lang==='es'?'Ingresa un correo válido. No se guardó nada.':lang==='pt'?'Informe um e-mail válido. Nada foi salvo.':'Enter a valid email address. Nothing was saved.');
+    emailInputEl?.scrollIntoView({behavior:'smooth',block:'center'});
+    return;
+  }
+  if(emailChanged){
     if(window.bp?.flush){
       try {
         const syncResult = await bp.flush();
@@ -6180,7 +6281,8 @@ async function saveProfile(){
     return;
   }
 
-  await _sb.auth.updateUser({ data: { firstName, lastName, name: newName } });
+  const { error: metaErr } = await _sb.auth.updateUser({ data: { firstName, lastName, name: newName } });
+  if(metaErr){ showToast(metaErr.message, 'error'); return; }
   localStorage.setItem('bp_session', JSON.stringify({ ...session, firstName, lastName, name: newName }));
   const hdrLabel = document.getElementById('hdr-user-label');
   if(hdrLabel) hdrLabel.innerText = newName;
@@ -6221,6 +6323,7 @@ async function anthropicFetch(fetchOptions){
       ? [{ role: 'system', content: body.system }, ...body.messages]
       : body.messages
   };
+  if(body.task) groqBody.task = body.task;
 
   // Attach the signed-in user's Supabase access token so the server can enforce
   // free-tier usage limits. Logged-out (landing page) calls just omit this.
@@ -6869,6 +6972,14 @@ function pennyShrinkImage(dataUrl, maxDim, quality){
   });
 }
 
+// Keep only item lines: no Markdown, headings, intros or follow-up questions.
+function pennyCleanItemLines(raw){
+  return String(raw||'').split('\n')
+    .map(l => l.replace(/\*\*|__|`|^#+\s*/g,'').replace(/^\s*(?:[-*•]|\d+[.)])\s+/,'').trim())
+    .filter(l => l && l.length <= 80 && !/[?:!]$/.test(l) && !/^(here|sure|these|i |let me|would|shopping list\b|grocery list\b|heads up)/i.test(l))
+    .join('\n');
+}
+
 async function pennyPriceHandlePhoto(input){
   const file = input.files[0];
   if(!file) return;
@@ -6884,6 +6995,7 @@ async function pennyPriceHandlePhoto(input){
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
           max_tokens:500,
+          task:'extract_list',
           system:'Extract every grocery item from this photo of a shopping list. Return ONLY the items, one per line, no numbering or bullets. Include quantities if visible.',
           messages:[{ role:'user', content:[
             { type:'text', text:'Read all grocery items from this list.' },
@@ -6892,7 +7004,8 @@ async function pennyPriceHandlePhoto(input){
         })
       });
       const data = await res.json();
-      const text = (data.content||[]).map(b=>b.text||'').join('').trim();
+      const text = pennyCleanItemLines((data.content||[]).map(b=>b.text||'').join(''));
+      if(!text) throw new Error('no items found');
       resultDiv.innerHTML = text.split('\n').filter(Boolean).map(l=>`<div style="padding:2px 0;border-bottom:1px solid var(--border);">${esc(l)}</div>`).join('') +
         `<button onclick="pennyPriceMoveToText()" style="margin-top:8px;width:100%;padding:7px;background:var(--brand);color:#fff;border:none;border-radius:var(--rsm);font-size:12px;font-weight:600;cursor:pointer;">Use These Items ✓</button>`;
       resultDiv._text = text;
@@ -7370,9 +7483,13 @@ APP GUIDE — You know exactly how Better Price! works. When users ask how to do
 
 COMPARE TAB: The main tab. Users enter up to 8 product cards side by side. Each card has: Name (type or scan barcode to auto-fill), Price ($), Size (number + unit: oz/lb/ml/g/gal/ct/pk), Quantity (pack qty), optional Discount (% off or flat $ off), and Category (for cost-per-day estimates). The app instantly calculates unit price (cost per oz/lb/etc.) so users see the best deal highlighted. The "Save to Preset" button saves the entire setup to reuse later. The duplicate card button (two overlapping squares icon) copies a card with all its details, and the + Add Card button in the toolbar adds a blank card without touching existing ones. EXPORT: the Export button is in the toolbar at the top-left of the Compare tab (next to Settings, Calculator and Reset). It opens an Export Results dialog showing the latest comparison with two buttons: Share and Copy to Clipboard. There is NO three-dot menu, NO CSV download and NO file export, so never mention those. The user must tap COMPARE first or the dialog just says to run a comparison.
 
-GROCERY TAB: Users create and manage custom shopping lists. Each item has a name, quantity, and optional notes. Check items off while shopping — checked items are crossed out. The + button adds new items. Each item has edit/delete options. Users can copy items to other lists using the copy icon. Replenish suggests frequently added or pinned items for one-tap re-adding. Multiple lists supported — switch between them in the list selector at the top.
+GROCERY TAB: Users create and manage custom shopping lists. Each item has a name, quantity, and optional notes. Check items off while shopping — checked items are crossed out. The + button adds new items. Each item has edit/delete options. Users can copy items to other lists using the copy icon. Replenish suggests frequently added or pinned items for one-tap re-adding. There is NO three-dot/More menu and NO Share button on a list. ${window.bp?.enabled ? 'To share a list: tap Groups on the Grocery tab, create or join a group, then pick it under "Who can see each of your lists". Emailing a list is not supported.' : 'List sharing is not available in this session, and emailing a list is not supported.'} Multiple lists supported — switch between them in the list selector at the top.
 
-DEALS: Users or their household can enter saved store deals manually; live retailer ads are not connected. Deals can be linked to a list or item and may have an expiration date. When asked how to add one, direct the user to the Deals tab and the Add deal button.
+DEALS: Users or their household can enter saved store deals manually; live retailer ads are not connected. Deals can be linked to a list or item and may have an expiration date. When asked how to add one, direct the user to the Deals button on the Grocery tab, then "Add an offer".
+
+PRICE ALERTS: ${window.bp?.enabled ? 'Tap the price-tag icon in the header (Savings), open Price history, tap a product, enter a target unit price and tap Set alert. The product must first be saved from a comparison. Alerts fire only when a price the user or their group saves meets the target, NOT from live store data.' : 'Price alerts are not available in this session.'} You cannot set alerts yourself.
+
+Never name a tab, button or menu that is not described in this guide. If you do not know where something is, say the app may not support it.
 
 HOUSEHOLD GROUPS: The Leader manages members and group settings. List Editors can manage list items and sharing. List Checkers can only check or uncheck items. Do not promise actions a user's role cannot perform.
 
@@ -7434,6 +7551,9 @@ RENAMELIST:{"from":"Old Name","to":"New Name"}
 Clear all checked-off items from a list:
 CLEARCHECKED:{"list":"List Name"}
 
+Check off (done true) or uncheck (done false) items on a list:
+CHECKITEM:{"list":"List Name","items":["item name"],"done":true}
+
 Move items from one list to another:
 MOVEITEMS:{"from":"Source List","to":"Target List","items":["item name"]}
 
@@ -7450,6 +7570,9 @@ RULE 1 — CREATING A LIST (always multi-step unless user gives everything upfro
   Exception: if the user's message contains both name and items ("make a list called Party with chips and drinks"), create immediately.
 
 RULE 2 — ADDING ITEMS:
+  Put the count the user gave into "qty" (\"add 2 apples\" means \"qty\":2).
+  NEVER say you added, removed, edited, checked off or created anything unless the matching command tag is in that same reply.
+  If the user says not to create a list, never create one.
   When the user clearly asks you to add something and the list is clear (they named it, or it is the only list), DO IT IMMEDIATELY in the same message: one short friendly sentence (for example "Of course! Let me do that for you.") followed by the ADDLIST tag. Do NOT ask for confirmation first.
   Only ask a question (with NO tag in that message) when something is genuinely unclear: no list was named and there are several lists, the item is ambiguous, or the list doesn't exist yet (then offer to create it).
   If you ask a question, wait for the answer, then act in the next message.
@@ -7703,10 +7826,21 @@ function bpFillCard(c){
   return false;
 }
 
+// One-time copy of the blob-stored lists before relational sync takes over, in case they are newer than the server rows.
+async function bpBackupBlobLists(userId){
+  const key = 'bp_' + userId + '_lists_backup';
+  if(localStorage.getItem(key)) return;
+  const { data, error } = await _sb.from('user_data').select('data').eq('user_id', userId).maybeSingle();
+  if(error) throw error;
+  const pick = k => data?.data?.[k] ?? loadU(k, []);
+  localStorage.setItem(key, JSON.stringify({ at: new Date().toISOString(), glists: pick('glists'), gitems: pick('gitems') }));
+  _sbMarkDirty('lists_backup'); _sbScheduleSync();
+}
+
 async function bpBoot(session){
-  if(!window.bp || !bp.ui) return;
+  if(!window.bp) return;
   bp.host.toast = (m, t) => showToast(m, t === undefined ? '' : t);
-  bp.ui.host.confirm = (title, msg, action) => showConfirm(title, msg, () => {
+  if(bp.ui) bp.ui.host.confirm = (title, msg, action) => showConfirm(title, msg, () => {
     Promise.resolve().then(action).catch(e => {
       console.error('Group action failed:', e);
       showToast(e?.message || 'That action could not be completed. Please try again.');
@@ -7717,6 +7851,7 @@ async function bpBoot(session){
     if(String(activeListId) === String(o)) activeListId = n;
   };
   bp.host.onChange = () => { if(!_appShown) return; if(bpEditing()) _bpPendingRender = true; else bpApplyProjection(); };
+  if(bp.ui){
   bp.ui.host = Object.assign(bp.ui.host, {
     activeListId: () => activeListId,
     lists: () => groceryLists,
@@ -7737,6 +7872,7 @@ async function bpBoot(session){
     lang: () => lang,
   });
   bp.ui.mount();
+  }
   if(!_pennyGroupListenerAttached && bp.on){
     bp.on('households', () => { _pennyGroupCacheAt = 0; });
     let _persistWarned = false;
@@ -7744,8 +7880,8 @@ async function bpBoot(session){
     bp.on('deals', () => { _pennyDealCacheAt = 0; });
     _pennyGroupListenerAttached = true;
   }
-  try { await bp.start(_sb, session); } catch(e){ console.error('bp.start failed', e); }
-  bp.ui.refresh();
+  try { await bpBackupBlobLists(session.user.id); await bp.start(_sb, session); } catch(e){ console.error('bp.start failed', e); }
+  if(bp.ui) bp.ui.refresh();
 }
 
 // Offline cold start: supabase-js may fail to refresh an expired token without network. Fall back to the stored session
@@ -7780,6 +7916,24 @@ function pennyResolveList(nameHint){
       || null; // never silently fall back to active list when a name was specified
 }
 
+// Did the user say not to make a list, or ask for one?
+function pennyForbidsNewList(t){ return /\b(do not|don['’]?t|never|without)\b[^.!?]{0,25}\b(creat|mak)\w*|\bno (crees|creen|hagas)\b|\bsin crear\b|\bn[aã]o crie\b|\bsem criar\b/i.test(t); }
+function pennyAsksNewList(t){ return !pennyForbidsNewList(t) && /\b(create|make|start|new|crea|crear|haz|nueva|crie|criar|fa[cç]a|nova)\b[^.!?]{0,40}\b(list|lista)\b/i.test(t); }
+// Model prose that says data changed. Only shown when a command really ran.
+function pennyClaimsListChange(reply, userText){
+  const claim = /\b(I(?:['’]ve| have)?(?: just| now| also)? (added|removed|deleted|updated|changed|checked|unchecked|marked|created|moved|renamed|cleared)|(has|have) been (added|removed|deleted|updated|changed|checked|unchecked|marked|created|moved|renamed|cleared)|now shows?|is now (checked|unchecked)|let me (do that|add|remove|delete|update|check|mark)|(adding|removing|updating|checking off) (it|that|them)|(he|ha sido|han sido) (agregad|añadid|eliminad|actualizad|marcad|cread)\w*|(adicionei|removi|atualizei|marquei|criei|foi adicionad|foram adicionad)\w*|(agregué|añadí|eliminé|actualicé|marqué|creé))/i;
+  const wantsChange = /\b(add|put|remove|delete|mark|check|uncheck|change|edit|update|create|make|rename|move|clear|agrega|añade|elimina|quita|marca|cambia|crea|adicione|remova|marque|mude|crie)\b/i;
+  return claim.test(reply) && (wantsChange.test(userText) || /\b(list|lista)\b/i.test(reply));
+}
+// The count the user typed right before the item name ("add 2 apples"), or 0.
+function pennyQtyFromUser(name, userText){
+  const words = { one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
+  const stem = (pennyNameKey(name).split(' ')[0] || '').replace(/y$/,'');
+  if(!stem) return 0;
+  const m = new RegExp('(?:^|\\s)(\\d{1,3}|' + Object.keys(words).join('|') + ')\\s*(?:x|×)?\\s+(?:of\\s+)?' + stem, 'i').exec(userText);
+  return m ? (words[m[1].toLowerCase()] || Number(m[1])) : 0;
+}
+
 function pennyEnsureList(name){
   let list = pennyResolveList(name);
   if(!list || (name && list.name.toLowerCase() !== name.toLowerCase() && !list.name.toLowerCase().includes(name.toLowerCase()))){
@@ -7811,15 +7965,15 @@ function pennyNameKey(name){
   return k.split(' ').map(singular).join(' ');
 }
 function pennyMakeItem(listId, item){
-  return { id: pennyUID(), listId, name: item.name.trim(), qty: item.qty || 1, price: pennyPrice(item.price), store: String(item.store || '').trim().slice(0, 60), notes: item.notes || '', done: false };
+  return { id: pennyUID(), listId, name: item.name.trim(), qty: item.qty || item.quantity || 1, price: pennyPrice(item.price), store: String(item.store || '').trim().slice(0, 60), notes: item.notes || '', done: false };
 }
 
 function pennyExecuteAddList(rawText){ return pennyExecuteActions(rawText); }
 
 function pennyMd(text){
   // Strip hidden command tags before rendering
-  let s = text.replace(/<\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b[^>]*>[\s\S]*?<\s*\/\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\s*>/gi,'').replace(/<\s*\/?\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b[^>]*>/gi,'').replace(/<\s*LIST[\s_-]*(?:ADD|REMOVE|DELETE|CREATE)\b[^>]*>/gi,'').replace(/^[^\n]*\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|LOADCOMPARE):[^\n]*/gm,'').trim();
-  if(!s && /<\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b|<\s*LIST[\s_-]*(?:ADD|REMOVE|DELETE|CREATE)\b|\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|LOADCOMPARE):/.test(text)) s = 'Done.';
+  let s = text.replace(/<\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b[^>]*>[\s\S]*?<\s*\/\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\s*>/gi,'').replace(/<\s*\/?\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b[^>]*>/gi,'').replace(/<\s*LIST[\s_-]*(?:ADD|REMOVE|DELETE|CREATE)\b[^>]*>/gi,'').replace(/^[^\n]*\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|CHECKITEM|LOADCOMPARE):[^\n]*/gm,'').trim();
+  if(!s && /<\s*(?:ADD|REMOVE|DELETE|CREATE)[\s_-]*(?:LIST|ITEMS?)\b|<\s*LIST[\s_-]*(?:ADD|REMOVE|DELETE|CREATE)\b|\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|CHECKITEM|LOADCOMPARE):/.test(text)) s = 'Done.';
   // Escape HTML
   s = s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   // Markdown pipe tables -> styled <table>. Pulled out into placeholders first so the inline
@@ -7900,12 +8054,13 @@ function pennyNormalizeCommands(raw){
     const list = attr(rest, 'list_name') || attr(rest, 'list') || attr(rest, 'list_id') || attr(rest, 'name');
     const names = (attr(rest, 'items') || attr(rest, 'item')).split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
     const all = names.length ? names : bodyNames(body);
+    const qty = Number(attr(rest, 'qty') || attr(rest, 'quantity')) || 1;
     const v = verb.toUpperCase();
     let cmd = '';
-    if(v === 'ADD' && all.length) cmd = 'ADDLIST:' + JSON.stringify({ list, items: all.map(name => ({ name, qty: 1, price: attr(rest, 'price') })) });
+    if(v === 'ADD' && all.length) cmd = 'ADDLIST:' + JSON.stringify({ list, items: all.map(name => ({ name, qty, price: attr(rest, 'price') })) });
     else if(v === 'REMOVE' && all.length) cmd = 'REMOVEITEMS:' + JSON.stringify({ list, items: all });
     else if(v === 'DELETE' && list) cmd = 'DELETELIST:' + JSON.stringify({ name: list });
-    else if(v === 'CREATE' && list) cmd = 'CREATELIST:' + JSON.stringify({ name: list, items: all.map(name => ({ name, qty: 1 })) });
+    else if(v === 'CREATE' && list) cmd = 'CREATELIST:' + JSON.stringify({ name: list, items: all.map(name => ({ name, qty })) });
     return cmd ? '\n' + cmd + '\n' : '';
   };
   let t = String(raw || '');
@@ -7922,7 +8077,7 @@ function pennyExecuteActions(rawText){
   rawText = pennyNormalizeCommands(rawText);
 
 
-  const cmdRx = /\b(ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|LOADCOMPARE):(\{.+\})\s*$/gm;
+  const cmdRx = /\b(ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|CHECKITEM|LOADCOMPARE):(\{.+\})\s*$/gm;
   const commands = [];
   let m;
   while((m = cmdRx.exec(rawText)) !== null){
@@ -7930,11 +8085,14 @@ function pennyExecuteActions(rawText){
   }
 
   let cleanText = rawText
-    .replace(/^[^\n]*\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|LOADCOMPARE):\{[^\n]*/gm, '').replace(/\n{3,}/g,'\n\n').trim();
+    .replace(/^[^\n]*\b(?:ADDLIST|REMOVEITEMS|CREATELIST|DELETELIST|RENAMELIST|CLEARCHECKED|MOVEITEMS|EDITITEM|CHECKITEM|LOADCOMPARE):\{[^\n]*/gm, '').replace(/\n{3,}/g,'\n\n').trim();
   if(/LOADCOMPARE:/.test(rawText) && !commands.some(c => c.type === 'LOADCOMPARE')){
     // the tag was malformed or truncated, so nothing was loaded; never leave the user thinking it was
     cleanText += '\n\n' + (lang==='es'?'(No pude cargar las tarjetas en Comparar esta vez. ¿Quieres que lo intente de nuevo?)':lang==='pt'?'(Não consegui carregar os cartões em Comparar desta vez. Quer que eu tente de novo?)':"(I couldn't load those into the Compare tab this time. Want me to try again?)");
   }
+  const userText = (()=>{ const c = (pennyActiveSession?.messages || []).filter(m => m.role === 'user').pop()?.content || ''; return typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p && p.text || '').join(' ') : ''; })();
+  const nothingChanged = lang==='es'?'No cambié nada en tus listas. ¿Puedes decirme otra vez qué artículo y qué lista?':lang==='pt'?'Não mudei nada nas suas listas. Pode repetir qual item e qual lista?':"I didn't change anything in your lists. Could you tell me the item and list again?";
+  if(!commands.length && pennyClaimsListChange(cleanText, userText)) return nothingChanged;
   if(!commands.length) return cleanText || (lang==='es'?'No pude hacer eso esta vez. ¿Puedes decírmelo de otra forma?':lang==='pt'?'Não consegui fazer isso desta vez. Pode dizer de outro jeito?':"I couldn't do that one. Could you say it a different way?");
 
   const toasts = [];
@@ -7974,6 +8132,7 @@ const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
       if ((d.items || []).length) { d.items = d.items.filter(n => _mentioned(n)); ok = d.items.length > 0 && (_listOk(d.from) || _listOk(d.to) || _deictic); }
       else ok = _listOk(d.from);
     }
+    else if (c.type === 'CHECKITEM') { d.items = (d.items || []).filter(n => _mentioned(n)); ok = d.items.length > 0; }
     else if (c.type === 'EDITITEM') ok = _mentioned(d.item || d.from || '');
     if (!ok) commands.splice(i, 1);
   }
@@ -7982,19 +8141,27 @@ const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
     const d = cmd.data;
     try {
       if(cmd.type === 'ADDLIST'){
-        if(!groceryLists.length){ pennyEnsureList(d.list || 'My List'); }
-        const list = pennyResolveList(d.list) || pennyEnsureList(d.list);
+        let list = pennyResolveList(d.list);
+        if(!list){
+          const mayCreate = !pennyForbidsNewList(lastUser) && (!groceryLists.length || pennyAsksNewList(lastUser)) && (userPlan === 'pro' || groceryLists.length < FREE_LIST_LIMIT);
+          if(!mayCreate){ editNotes.push(lang==='es'?`No encontré la lista "${d.list}", así que no agregué nada. ¿Quieres que la cree?`:lang==='pt'?`Não encontrei a lista "${d.list}", então não adicionei nada. Quer que eu a crie?`:`I couldn't find a list called "${d.list}", so I didn't add anything. Want me to create it?`); return; }
+          list = pennyEnsureList(d.list || 'My List'); saveLists = true;
+        }
         let n = 0, dupes = 0;
         (d.items || []).forEach(item => {
           if(!item.name?.trim()) return;
           const nm = item.name.trim();
           const existing = item.duplicate === true ? null : groceryItems.find(gi => gi.listId === list.id && pennyNameKey(gi.name) === pennyNameKey(nm));
           if(existing){ dupes++; dupeInfo.push({ list, existing }); return; }
+          const asked = (d.items.length === 1) ? pennyQtyFromUser(nm, lastUser) : 0;
+          if(asked > 1 && !(Number(item.qty || item.quantity) > 1)) item.qty = asked;
           groceryItems.push(pennyMakeItem(list.id, item)); n++;
         });
         if(n){ saveItms=true; listLink = { name: list.name, id: list.id }; const plural=n!==1?'s':''; const addedMsg=lang==='es'?`${n} artículo${n!==1?'s':''} agregado${n!==1?'s':''} a "${list.name}"`:lang==='pt'?`${n} item${n!==1?'ns':''} adicionado${n!==1?'s':''} em "${list.name}"`:`Added ${n} item${plural} to "${list.name}"`; toasts.push(addedMsg); }
       }
       else if(cmd.type === 'CREATELIST'){
+        if(pennyForbidsNewList(lastUser)){ editNotes.push(lang==='es'?'No creé ninguna lista.':lang==='pt'?'Não criei nenhuma lista.':"I didn't create a list."); return; }
+        if(userPlan !== 'pro' && groceryLists.length >= FREE_LIST_LIMIT){ editNotes.push(bill().lists(FREE_LIST_LIMIT)); return; }
         const lid = bpId();
         const list = { id: lid, name: uniqueGroceryListName(d.name || 'New List') };
         groceryLists.push(list); saveLists=true; activeListId=lid;
@@ -8022,7 +8189,7 @@ const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
       }
       else if(cmd.type === 'RENAMELIST'){
         const list = pennyResolveList(d.from); if(!list) return;
-        const old = list.name; list.name = d.to || list.name;
+        const old = list.name; list.name = d.to ? uniqueGroceryListName(d.to, list.id) : list.name;
         saveLists=true; toasts.push(`Renamed "${old}" to "${list.name}"`);
       }
       else if(cmd.type === 'CLEARCHECKED'){
@@ -8074,9 +8241,23 @@ const DESTRUCTIVE = new Set(['DELETELIST', 'CLEARCHECKED', 'REMOVEITEMS']);
         saveItms = true; listLink = { name: list.name, id: list.id };
         toasts.push((lang==='es'?`Actualizado ${q(it.name)}`:lang==='pt'?`Atualizado ${q(it.name)}`:`Updated ${q(it.name)}`) + ': ' + changes.join(', '));
       }
+      else if(cmd.type === 'CHECKITEM'){
+        const list = pennyResolveList(d.list);
+        const done = d.done !== false, hit = [];
+        (list ? d.items : []).forEach(name => {
+          const key = pennyNameKey(name), inList = groceryItems.filter(gi => gi.listId === list.id);
+          let m = inList.filter(gi => pennyNameKey(gi.name) === key);
+          if(!m.length) m = inList.filter(gi => key && pennyNameKey(gi.name).includes(key));
+          if(m.length === 1){ m[0].done = done; hit.push(m[0].name); }
+          else editNotes.push(m.length ? `"${name}": ${m.map(x => x.name).join(', ')}?` : (lang==='es'?`No encontré "${name}" en esa lista.`:lang==='pt'?`Não encontrei "${name}" nessa lista.`:`I couldn't find "${name}" in that list.`));
+        });
+        if(!list) editNotes.push(lang==='es'?'No encontré esa lista.':lang==='pt'?'Não encontrei essa lista.':"I couldn't find that list.");
+        if(hit.length){ saveItms=true; listLink={ name:list.name, id:list.id }; toasts.push((done?(lang==='es'?'Marcado':lang==='pt'?'Marcado':'Checked off'):(lang==='es'?'Desmarcado':lang==='pt'?'Desmarcado':'Unchecked'))+': '+hit.join(', ')); }
+      }
       else if(cmd.type === 'MOVEITEMS'){
         const fromList = pennyResolveList(d.from);
-        const toList = pennyEnsureList(d.to);
+        const toList = pennyResolveList(d.to) || (pennyForbidsNewList(lastUser) || (userPlan !== 'pro' && groceryLists.length >= FREE_LIST_LIMIT) ? null : pennyEnsureList(d.to));
+        if(!toList) editNotes.push(lang==='es'?`No encontré la lista "${d.to}", así que no moví nada.`:lang==='pt'?`Não encontrei a lista "${d.to}", então não movi nada.`:`I couldn't find a list called "${d.to}", so I didn't move anything.`);
         if(!fromList || !toList || fromList.id === toList.id) return;
         const targets = (d.items || []).map(s => s.toLowerCase());
         let n = 0;
@@ -8366,7 +8547,7 @@ let _detailsBound = false;
 function bindDetailsListeners(){
   if(_detailsBound) return;
   const grid = document.getElementById('grid'); if(!grid) return;
-  const h = e => { const m = /-(\d+)$/.exec(e.target.id || ''); if(m) refreshDetailsBadge(parseInt(m[1], 10)); };
+  const h = e => { const m = /-(\d+)$/.exec(e.target.id || ''); if(m){ refreshDetailsBadge(parseInt(m[1], 10)); if(!/^cat-/.test(e.target.id)) invalidateResults(); } };
   grid.addEventListener('input', h);
   grid.addEventListener('change', h);   // cat selects set the hidden cat-N value in their own onchange first
   _detailsBound = true;
