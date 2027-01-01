@@ -2601,31 +2601,54 @@ function _sbBeaconSync(){
     const userId = _sbSessionId();
     if(!userId || userId !== _sbAuthCache.userId || !_sbAuthCache.token) return false;
     if(!Object.keys(_sbReadDirty(userId)).length) return false;       // nothing unsynced
-    const body = JSON.stringify({ user_id: userId, data: _sbSnapshot('bp_' + userId + '_'), updated_at: new Date().toISOString() });
+    const seen = _sbSeenRow;
+    if(!seen || seen.userId !== userId || !seen.updatedAt) return false;   // unknown server state: keep the edits dirty
+    const body = JSON.stringify({ data: _sbMerge(userId, seen.data, _sbReadDirty(userId)), updated_at: new Date().toISOString() });
     if(body.length > 60000){ console.warn('unload sync skipped: snapshot too large for keepalive'); return false; }
-    fetch(SUPABASE_URL + '/rest/v1/user_data', {
-      method: 'POST', keepalive: true,
-      headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + _sbAuthCache.token, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+    fetch(SUPABASE_URL + '/rest/v1/user_data?user_id=eq.' + encodeURIComponent(userId) + '&updated_at=eq.' + encodeURIComponent(seen.updatedAt), {
+      method: 'PATCH', keepalive: true,
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + _sbAuthCache.token, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
       body,
     }).catch(e => console.error('unload sync failed:', e));
     return true;
   } catch(e){ console.error('unload sync crashed:', e); return false; }
 }
 // Returns true when there is nothing (more) to do, false when the write failed.
+// Never write this tab's whole snapshot over the account row. Start from what the server holds, add keys it has
+// never seen, and replace only keys edited here (plus list projections, which come from the relational rows).
+function _sbMerge(userId, server, dirty){
+  const local = _sbSnapshot('bp_' + userId + '_');
+  const out = { ...local, ...(server || {}) };
+  for(const [k, v] of Object.entries(local)){ if(dirty[k] || (window.bp && bp.isRelationalKey(k))) out[k] = v; }
+  return out;
+}
+let _sbSeenRow = null;   // last row read or written: { userId, data, updatedAt }
+// Returns true when there is nothing (more) to do, false when the write failed.
 async function _sbDoSync(){
   const { data: { user } } = await _sb.auth.getUser();
   if(!user) return true;
   const userId = _sbSessionId();
   if(!userId || user.id !== userId) return true;
-  const prefix = 'bp_' + userId + '_';
   _sbWriteCount++;                              // lets hydration detect a write that raced its fetch
   const dirtyAtStart = _sbReadDirty(userId);
-  const allData = _sbSnapshot(prefix);
-  const row = { user_id: user.id, data: allData, updated_at: new Date().toISOString() };
-  let { error } = await _sb.from('user_data').upsert(row);
-  if(error){ await new Promise(r => setTimeout(r, 800)); ({ error } = await _sb.from('user_data').upsert(row)); }   // quick retry for blips
-  if(error){
-    console.error('user_data sync failed:', error.code || '', error.message || error, '| keys pending:', Object.keys(dirtyAtStart).join(','));
+  let error = null, saved = false;
+  for(let attempt = 0; attempt < 3 && !saved; attempt++){
+    if(attempt) await new Promise(r => setTimeout(r, 800));
+    const cur = await _sb.from('user_data').select('data,updated_at').eq('user_id', user.id).maybeSingle();
+    if(cur.error){ error = cur.error; continue; }
+    if(userId !== _sbSessionId()) return true;
+    const row = { user_id: user.id, data: _sbMerge(userId, cur.data?.data, _sbReadDirty(userId)), updated_at: new Date().toISOString() };
+    let res;
+    if(!cur.data) res = await _sb.from('user_data').insert(row).select('updated_at');
+    else {
+      const q = _sb.from('user_data').update({ data: row.data, updated_at: row.updated_at }).eq('user_id', user.id);
+      res = await (cur.data.updated_at ? q.eq('updated_at', cur.data.updated_at) : q.is('updated_at', null)).select('updated_at');
+    }
+    error = res.error;
+    if(!error && res.data?.length){ saved = true; _sbSeenRow = { userId, data: row.data, updatedAt: res.data[0].updated_at }; }
+  }
+  if(!saved){
+    console.error('user_data sync failed:', error?.code || '', error?.message || 'row changed during save', '| keys pending:', Object.keys(dirtyAtStart).join(','));
     _sbWriteCount++;
     return false;
   }
@@ -2660,7 +2683,7 @@ async function loadUserDataFromSupabase(){
     if(_sbSyncInFlight) await _sbSyncInFlight;   // never hydrate while one of OUR writes is mid-flight
     if(generation !== _accountGeneration || userId !== _sbSessionId()) return;
     const seqBefore = _sbEditSeq, writesBefore = _sbWriteCount;
-    const res = await _sb.from('user_data').select('data').eq('user_id', user.id).single();
+    const res = await _sb.from('user_data').select('data,updated_at').eq('user_id', user.id).single();
     if(generation !== _accountGeneration || userId !== _sbSessionId()) return;
     if(res.error && res.error.code !== 'PGRST116'){ console.error('user_data load failed:', res.error.code || '', res.error.message || res.error); return; }   // PGRST116 = no row yet (new user)
     if(_sbSyncInFlight || seqBefore !== _sbEditSeq || writesBefore !== _sbWriteCount){
@@ -2671,6 +2694,7 @@ async function loadUserDataFromSupabase(){
     break;
   }
   if(!row || !row.data) return;
+  _sbSeenRow = { userId, data: row.data, updatedAt: row.updated_at };
   if(generation !== _accountGeneration || userId !== _sbSessionId()) return;
   const prefix = 'bp_' + userId + '_';
   // Keys edited locally but never confirmed written (tab closed / offline / failed sync) are NEWER than the server copy:
@@ -6065,7 +6089,7 @@ function importUserData(input){
           const currentKey = key.startsWith(prefix) ? key
             : legacyPrefix && key.startsWith(legacyPrefix) ? prefix + key.slice(legacyPrefix.length) : null;
           if (!currentKey && key !== 'bp_lang' && key !== 'bp_theme') return; // Never import auth keys or another account's data
-          try { localStorage.setItem(currentKey || key, typeof val === 'string' ? val : JSON.stringify(val)); } catch(err){}
+          try { localStorage.setItem(currentKey || key, typeof val === 'string' ? val : JSON.stringify(val)); if(currentKey) _sbMarkDirty(currentKey.slice(prefix.length)); } catch(err){}
         });
         showToast('Backup restored! Reloading…', 'ok');
         setTimeout(() => location.reload(), 1200);
@@ -6451,6 +6475,7 @@ function loadPennyMemory(){
 }
 function savePennyMemory(mem){
   try { localStorage.setItem(_pennyMemoryKey(), JSON.stringify(mem)); } catch(e){}
+  _sbMarkDirty('pmemory');
   _sbScheduleSync();
 }
 async function _archivePennySession(session){
